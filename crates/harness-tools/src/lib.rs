@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use harness_core::ToolRegistry;
 
-pub use paths::resolve;
+pub use paths::{canonicalize, resolve};
 pub use search::repo_map;
+pub use shell::{SHELL_NAME, shell_command};
 
 /// All built-in tools.
 pub fn default_registry() -> ToolRegistry {

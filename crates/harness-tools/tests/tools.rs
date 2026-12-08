@@ -19,7 +19,7 @@ impl Approver for Recorder {
 
 fn setup(answer: Approval) -> (tempfile::TempDir, ToolContext, Arc<Recorder>) {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = harness_tools::canonicalize(dir.path()).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(
         root.join("src/main.rs"),
@@ -160,20 +160,18 @@ async fn write_file_creates_nested() {
 #[tokio::test]
 async fn shell_runs_after_approval_and_trims() {
     let (_d, ctx, rec) = setup(Approval::Yes);
-    let out = run(
-        &ctx,
-        "run_shell",
-        json!({"command": "seq 1 500; echo oops >&2; exit 3"}),
-    )
-    .await
-    .unwrap();
+    let command = if cfg!(windows) {
+        "1..500 | ForEach-Object { $_ }; [Console]::Error.WriteLine('oops'); exit 3"
+    } else {
+        "seq 1 500; echo oops >&2; exit 3"
+    };
+    let out = run(&ctx, "run_shell", json!({ "command": command }))
+        .await
+        .unwrap();
     assert!(out.starts_with("exit code: 3"), "{out}");
     assert!(out.contains("lines omitted"));
     assert!(out.contains("stderr:\noops"));
-    assert_eq!(
-        rec.seen.lock().unwrap()[0].summary,
-        "seq 1 500; echo oops >&2; exit 3"
-    );
+    assert_eq!(rec.seen.lock().unwrap()[0].summary, command);
 }
 
 #[tokio::test]
@@ -182,7 +180,7 @@ async fn shell_timeout() {
     let err = run(
         &ctx,
         "run_shell",
-        json!({"command": "sleep 5", "timeout_secs": 1}),
+        json!({"command": if cfg!(windows) { "Start-Sleep 5" } else { "sleep 5" }, "timeout_secs": 1}),
     )
     .await
     .unwrap_err();
@@ -195,4 +193,25 @@ fn repo_map_caps() {
     let map = harness_tools::repo_map(&ctx.root, 1);
     assert!(map.starts_with("README.md"), "{map}");
     assert!(map.contains("1 more files"));
+}
+
+#[tokio::test]
+async fn shell_keeps_quotes_and_failure_codes() {
+    let (_d, ctx, _) = setup(Approval::Yes);
+    let quoted = if cfg!(windows) {
+        r#"Write-Output "a `"b`" 'c'""#
+    } else {
+        r#"echo "a \"b\" 'c'""#
+    };
+    let out = run(&ctx, "run_shell", json!({ "command": quoted }))
+        .await
+        .unwrap();
+    assert!(out.starts_with("exit code: 0"), "{out}");
+    assert!(out.contains(r#"a "b" 'c'"#), "{out}");
+
+    let fails = "git definitely-not-a-command";
+    let out = run(&ctx, "run_shell", json!({ "command": fails }))
+        .await
+        .unwrap();
+    assert!(!out.starts_with("exit code: 0"), "{out}");
 }

@@ -17,7 +17,11 @@ impl Tool for RunShell {
         ToolSpec {
             name: "run_shell",
             args: "{command, timeout_secs?}",
-            description: "run a shell command in the repo root (user approves first); output is trimmed to head and tail",
+            description: if cfg!(windows) {
+                "run a Windows PowerShell 5.1 command in the repo root (user approves first; no sh/bash, use PowerShell syntax); output is trimmed to head and tail"
+            } else {
+                "run a shell command (sh) in the repo root (user approves first); output is trimmed to head and tail"
+            },
             mutating: true,
         }
     }
@@ -38,7 +42,44 @@ impl Tool for RunShell {
             preview: None,
         })
         .await?;
-        run_command("sh", &["-c", &command], ctx, timeout).await
+        run_prepared(shell_command(&command), SHELL_NAME, ctx, timeout).await
+    }
+}
+
+/// The shell `run_shell` and the TUI's `!cmd` use.
+pub const SHELL_NAME: &str = if cfg!(windows) { "powershell" } else { "sh" };
+
+/// A command that runs `script` in the platform shell: `sh -c` on Unix,
+/// Windows PowerShell on Windows. The script goes to PowerShell base64-encoded,
+/// so its quotes reach it untouched, and its exit code is kept.
+pub fn shell_command(script: &str) -> Command {
+    #[cfg(windows)]
+    {
+        use base64::Engine;
+        let wrapped = format!(
+            "$ProgressPreference = 'SilentlyContinue'\n\
+             [Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n\
+             {script}\n\
+             $harnessOk = $?\n\
+             if (-not $harnessOk) {{ if ($LASTEXITCODE) {{ exit $LASTEXITCODE }} else {{ exit 1 }} }}\n"
+        );
+        let utf16: Vec<u8> = wrapped.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            &encoded,
+        ]);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(script);
+        cmd
     }
 }
 
@@ -49,8 +90,18 @@ pub(crate) async fn run_command(
     ctx: &ToolContext,
     timeout_secs: u64,
 ) -> Result<String, String> {
-    let child = Command::new(program)
-        .args(argv)
+    let mut cmd = Command::new(program);
+    cmd.args(argv);
+    run_prepared(cmd, program, ctx, timeout_secs).await
+}
+
+async fn run_prepared(
+    mut cmd: Command,
+    program: &str,
+    ctx: &ToolContext,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    let child = cmd
         .current_dir(&ctx.root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

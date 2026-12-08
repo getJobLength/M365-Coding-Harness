@@ -1,4 +1,5 @@
-//! Secret storage: macOS Keychain on macOS, a 0600 file elsewhere.
+//! Secret storage: macOS Keychain on macOS, a 0600 file elsewhere (on Windows
+//! the file relies on the user profile's ACLs).
 
 use std::path::PathBuf;
 
@@ -19,6 +20,8 @@ impl SecretStore {
     pub fn backend_name(&self) -> &'static str {
         if cfg!(target_os = "macos") {
             "macOS Keychain"
+        } else if cfg!(windows) {
+            "local file in your user profile"
         } else {
             "local file (0600)"
         }
