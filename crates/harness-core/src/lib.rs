@@ -12,7 +12,7 @@ pub mod prompt;
 pub mod protocol;
 pub mod tool;
 
-pub use agent::{Agent, AgentConfig, AgentError, AgentEvents};
+pub use agent::{Agent, AgentConfig, AgentError, AgentEvents, TaskHints};
 pub use backend::{BackendError, ChatBackend, ChatMessage, ChatRequest, ChatRole};
 pub use context::{ContextBudget, Entry, EntryRole, Transcript, estimate_tokens};
 pub use protocol::{ParsedReply, ToolCall, parse_reply};

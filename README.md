@@ -88,6 +88,12 @@ m365-coding-harness status | logout | config | models
 
 Put project rules in an `AGENTS.md` at the repo root; it is included in every request.
 
+With each request the harness searches the repo for the request's words (names, paths, identifiers) and
+tells Copilot which files look relevant, so it starts in the right place. Set `relevant_files = 0` in the
+config to turn this off. When a long session goes over the context budget, old tool output is shortened
+first, then the oldest steps are folded into notes that keep which files were read and changed; the
+sidebar shows how many steps were summarised.
+
 ### The interface
 
 The full-screen UI has the conversation on the left and a sidebar with the session, a context meter,

@@ -29,6 +29,8 @@ pub enum UiEvent {
     Tokens {
         used: usize,
         max: usize,
+        /// Older steps folded into notes.
+        summarized: usize,
     },
     ShellDone {
         command: String,
@@ -118,6 +120,7 @@ pub fn spawn(
         let _ = tx.send(UiEvent::Tokens {
             used: agent.estimated_tokens(),
             max: agent.max_input_tokens(),
+            summarized: agent.summarized(),
         });
         while let Some(cmd) = commands.recv().await {
             match cmd {
@@ -140,6 +143,7 @@ pub fn spawn(
                     let _ = tx.send(UiEvent::Tokens {
                         used: agent.estimated_tokens(),
                         max: agent.max_input_tokens(),
+                        summarized: agent.summarized(),
                     });
                     let _ = tx.send(UiEvent::TaskDone(result));
                 }
@@ -158,6 +162,7 @@ pub fn spawn(
                     let _ = tx.send(UiEvent::Tokens {
                         used: agent.estimated_tokens(),
                         max: agent.max_input_tokens(),
+                        summarized: agent.summarized(),
                     });
                 }
             }

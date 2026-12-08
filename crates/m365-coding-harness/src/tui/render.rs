@@ -377,6 +377,12 @@ fn draw_sidebar(f: &mut Frame, area: Rect, s: &AppState) {
         ),
         Span::styled(format!("  {pct}%"), t.faint()),
     ]));
+    if s.summarized > 0 {
+        lines.push(Line::from(Span::styled(
+            format!("{} older steps summarised", s.summarized),
+            t.faint(),
+        )));
+    }
     lines.push(Line::default());
 
     lines.push(section(t, "COPILOT"));

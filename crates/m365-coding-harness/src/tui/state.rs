@@ -131,6 +131,8 @@ pub struct AppState {
     /// Lines scrolled up from the bottom; 0 follows new output.
     pub scroll_from_bottom: usize,
     pub tokens: (usize, usize),
+    /// Older steps folded into notes to stay under the budget.
+    pub summarized: usize,
     pub token_secs_left: Option<i64>,
     pub logged_in_as: Option<String>,
     pub files_touched: BTreeSet<String>,
@@ -160,6 +162,7 @@ impl AppState {
             approval: None,
             scroll_from_bottom: 0,
             tokens: (0, 0),
+            summarized: 0,
             token_secs_left: None,
             logged_in_as: None,
             files_touched: BTreeSet::new(),
@@ -319,7 +322,14 @@ impl AppState {
                     }
                 }
             }
-            UiEvent::Tokens { used, max } => self.tokens = (used, max),
+            UiEvent::Tokens {
+                used,
+                max,
+                summarized,
+            } => {
+                self.tokens = (used, max);
+                self.summarized = summarized;
+            }
             UiEvent::ShellDone {
                 command,
                 output,
