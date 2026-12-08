@@ -1,12 +1,14 @@
 //! Local tools. Every path is resolved inside the workspace root, every output
 //! is capped, and anything that writes or runs asks the approver first.
 
+mod allow;
 mod edit;
 mod fs;
 mod git;
 mod mcp;
 mod paths;
 mod relevant;
+mod rules;
 mod search;
 mod shell;
 mod text;
@@ -15,10 +17,14 @@ use std::sync::Arc;
 
 use harness_core::ToolRegistry;
 
+pub use allow::Allowlist;
 pub use edit::session_diff;
 pub use mcp::{McpClient, McpServerConfig, McpTool, RemoteTool, register_mcp_servers};
 pub use paths::{canonicalize, resolve};
 pub use relevant::{RelevantFile, keywords, relevant_files, relevant_files_note};
+pub use rules::{
+    FOLDER_RULE_FILES, ROOT_RULE_FILES, Rules, call_path, folder_rules, project_rules,
+};
 pub use search::repo_map;
 pub use shell::{SHELL_NAME, shell_command};
 

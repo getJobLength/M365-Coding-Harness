@@ -448,6 +448,7 @@ impl Tool for McpTool {
                 tool: self.spec.name.to_string(),
                 summary: self.spec.name.to_string(),
                 preview: Some(cap_bytes(pretty, 2_000)),
+                path: None,
             })
             .await?;
         }

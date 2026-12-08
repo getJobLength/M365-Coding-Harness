@@ -639,6 +639,7 @@ pub fn session_for(root: &Path) -> Session {
         repo,
         branch: git_branch(root),
         workdir,
+        rules: harness_tools::project_rules(root, 1).map(|r| r.source),
     }
 }
 
@@ -847,6 +848,7 @@ mod tests {
                 repo: "demo-app".into(),
                 branch: Some("main".into()),
                 workdir: "~/code/demo-app".into(),
+                rules: Some("AGENTS.md".into()),
             },
         );
         let ctl = Controller {
@@ -914,6 +916,7 @@ mod tests {
             tool: "edit_file".into(),
             summary: "edit src/a.rs".into(),
             preview: Some("--- a\n+++ b\n-x\n+y".into()),
+            path: None,
         };
         ctl.state.apply(UiEvent::Approval(req, tx));
         ctl.on_key(key(KeyCode::Char('a')));
@@ -927,6 +930,7 @@ mod tests {
         let s = screen(&mut ctl.state, 110, 30);
         assert!(s.contains("Copilot-powered coding"), "{s}");
         assert!(s.contains("SESSION") && s.contains("demo-app"));
+        assert!(s.contains("rules: AGENTS.md"), "{s}");
 
         ctl.state.push(Block::User("add a --verbose flag".into()));
         ctl.state.busy_since = Some(Instant::now());
@@ -970,6 +974,7 @@ mod tests {
                 "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-let x = 1;\n+let count = 1;"
                     .into(),
             ),
+            path: None,
         };
         ctl.state.apply(UiEvent::Approval(req, tx));
         let s = screen(&mut ctl.state, 110, 30);
@@ -1249,6 +1254,7 @@ mod shots {
                 tool: "edit_file".into(),
                 summary: "edit src/client.rs".into(),
                 preview: Some("--- a/src/client.rs\n+++ b/src/client.rs\n@@ -41,6 +41,9 @@ impl Client {\n     pub async fn send(&self, req: Request) -> Result<Response> {\n+        if self.verbose {\n+            eprintln!(\"→ {} {}\", req.method, req.url);\n+        }\n         let resp = self.http.execute(req.into()).await?;\n         Ok(resp.into())\n     }".into()),
+                path: None,
             },
             tx,
         ));
@@ -1306,6 +1312,7 @@ mod tests_support {
                 repo: "demo-app".into(),
                 branch: Some("main".into()),
                 workdir: "~/code/demo-app".into(),
+                rules: Some("AGENTS.md".into()),
             },
         );
         let ctl = Controller {

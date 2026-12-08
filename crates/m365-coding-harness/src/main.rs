@@ -1,6 +1,7 @@
 //! m365-coding-harness: a terminal coding agent on top of Microsoft 365 Copilot.
 
 mod config;
+mod headless;
 mod models;
 mod sessions;
 mod tui;
@@ -86,10 +87,21 @@ enum Command {
     /// Remove the stored token and pairing key.
     Logout,
     /// Run one task and exit.
+    ///
+    /// With --json or --allow, or when stdin is not a terminal, it never asks:
+    /// listed actions run, anything else is refused.
     Run {
         /// The task, e.g. "fix the failing test in parser.rs".
         #[arg(required = true, num_args = 1..)]
         prompt: Vec<String>,
+        /// Print events as JSON lines instead of text.
+        #[arg(long)]
+        json: bool,
+        /// Allow an action without asking: `run:<command prefix>`,
+        /// `edit:<path glob>` or `tool:<server>.<tool>` (MCP; `<server>.*` for
+        /// all). Repeatable; added to `allow` in the config.
+        #[arg(long, value_name = "ENTRY")]
+        allow: Vec<String>,
     },
     /// Interactive session (default).
     Chat,
@@ -372,19 +384,24 @@ async fn build_agent(
     };
 
     let repo_map = harness_tools::repo_map(root, app.config.repo_map_entries);
-    let agents_md = std::fs::read_to_string(root.join("AGENTS.md"))
-        .ok()
-        .map(|s| {
-            s.chars()
-                .take(app.config.agents_md_max_chars)
-                .collect::<String>()
-        });
+    let max_chars = app.config.agents_md_max_chars;
+    let rules = harness_tools::project_rules(root, max_chars);
     let specs = tools.specs();
     let system = system_prompt(&PromptInputs {
         tools: &specs,
         repo_map: &repo_map,
-        project_instructions: agents_md.as_deref(),
+        project_instructions: rules.as_ref().map(|r| r.text.as_str()),
+        instructions_source: rules.as_ref().map_or("AGENTS.md", |r| r.source.as_str()),
         max_calls_per_reply: app.config.max_calls_per_reply,
+    });
+    let rules_root = root.to_path_buf();
+    let folder_rules: harness_core::FolderRulesHook = Arc::new(move |call| {
+        harness_tools::call_path(call)
+            .map(|path| harness_tools::folder_rules(&rules_root, path, max_chars))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.source, r.text))
+            .collect()
     });
     let agent = Agent::new(
         Arc::new(backend),
@@ -392,7 +409,8 @@ async fn build_agent(
         ctx,
         system,
         app.config.agent_config(),
-    );
+    )
+    .with_folder_rules(folder_rules);
     let max_files = app.config.relevant_files;
     if max_files == 0 {
         return Ok((agent, notices));
@@ -914,10 +932,26 @@ async fn main() -> Result<()> {
             print!("{}", toml::to_string_pretty(&app.config.redacted())?);
             Ok(())
         }
-        Command::Run { prompt } => {
-            let approver = Arc::new(TerminalApprover::new(
-                cli.yes_edits || app.config.auto_approve_edits,
-            ));
+        Command::Run {
+            prompt,
+            json,
+            allow,
+        } => {
+            let task = prompt.join(" ");
+            let headless = json || !allow.is_empty() || !std::io::stdin().is_terminal();
+            let all_edits = cli.yes_edits || app.config.auto_approve_edits;
+            let out = json.then(headless::stdout);
+            let approver: Arc<dyn harness_core::Approver> = if headless {
+                let list = harness_tools::Allowlist::parse(app.config.allow.iter().chain(&allow))
+                    .map_err(anyhow::Error::msg)?;
+                Arc::new(headless::AllowlistApprover::new(
+                    list,
+                    all_edits,
+                    out.clone(),
+                ))
+            } else {
+                Arc::new(TerminalApprover::new(all_edits))
+            };
             let resume = resume_target(&app, &root, &cli)?;
             let (mut agent, notices) =
                 build_agent(&app, &root, approver, cli.trace_frames.clone()).await?;
@@ -928,8 +962,11 @@ async fn main() -> Result<()> {
             if let Some(r) = &resume {
                 apply_resume(&app, &mut agent, &mut writer, r);
             }
-            let mut printer = Printer::new();
-            let ok = run_once(&mut agent, &prompt.join(" "), &mut printer).await;
+            let printer = Printer::new();
+            let ok = match out {
+                Some(out) => run_json(&mut agent, &task, out).await,
+                None => run_once(&mut agent, &task, &mut Printer::new()).await,
+            };
             writer.save(&agent);
             eprintln!(
                 "{}",
@@ -957,6 +994,28 @@ async fn main() -> Result<()> {
             } else {
                 chat(&app, &root, cli.yes_edits, cli.trace_frames.clone(), resume).await
             }
+        }
+    }
+}
+
+async fn run_json(agent: &mut Agent, task: &str, out: headless::Out) -> bool {
+    let mut events = headless::JsonEvents::new(out);
+    let result = tokio::select! {
+        r = agent.run_task(task, &mut events) => Some(r),
+        _ = tokio::signal::ctrl_c() => None,
+    };
+    match result {
+        Some(Ok(answer)) => {
+            events.done(&answer);
+            true
+        }
+        Some(Err(e)) => {
+            events.error(&e.to_string());
+            false
+        }
+        None => {
+            events.error("cancelled");
+            false
         }
     }
 }

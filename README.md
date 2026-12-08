@@ -22,7 +22,23 @@ short-lived session token from **your own** signed-in browser, like the
 The wire format in `crates/harness-substrate` follows public reverse-engineering of the Copilot chat hub and
 is **not yet verified against a real tenant**. See [First run: verify the protocol](#first-run-verify-the-protocol).
 
-## Install (macOS)
+## Install from a release
+
+Each [release](https://github.com/getJobLength/M365-Coding-Harness/releases) has ready-built binaries:
+
+| System | File |
+| --- | --- |
+| Windows (x64) | `m365-coding-harness-<version>-x86_64-pc-windows-msvc.zip` |
+| macOS (Apple silicon) | `m365-coding-harness-<version>-aarch64-apple-darwin.tar.gz` |
+| macOS (Intel) | `m365-coding-harness-<version>-x86_64-apple-darwin.tar.gz` |
+| Linux (x64) | `m365-coding-harness-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+
+Unpack it and put `m365-coding-harness` (`.exe` on Windows) somewhere on your `PATH`. The archive also has
+the README and the browser userscript. The binaries are not signed: on macOS run
+`xattr -d com.apple.quarantine m365-coding-harness` once, and on Windows choose **More info → Run anyway** if
+SmartScreen asks. To build from source instead, see below.
+
+## Install from source (macOS)
 
 ```sh
 curl https://sh.rustup.rs -sSf | sh          # if you don't have Rust yet
@@ -33,7 +49,7 @@ cargo install --path crates/m365-coding-harness
 
 Optional shorter name: `alias m365=m365-coding-harness` in your `~/.zshrc`.
 
-## Install (Windows)
+## Install from source (Windows)
 
 You need the Visual Studio Build Tools with **Desktop development with C++** and Rust from
 [rustup.rs](https://rustup.rs) (`rustup-init.exe`, default MSVC toolchain). Then, in PowerShell:
@@ -86,13 +102,47 @@ m365-coding-harness sessions [--all]      # saved sessions, newest first
 m365-coding-harness status | logout | config | models
 ```
 
-Put project rules in an `AGENTS.md` at the repo root; it is included in every request.
+Put project rules in an `AGENTS.md` at the repo root; it is included in every request. See [Project rules](#project-rules).
 
 With each request the harness searches the repo for the request's words (names, paths, identifiers) and
 tells Copilot which files look relevant, so it starts in the right place. Set `relevant_files = 0` in the
 config to turn this off. When a long session goes over the context budget, old tool output is shortened
 first, then the oldest steps are folded into notes that keep which files were read and changed; the
 sidebar shows how many steps were summarised.
+
+### Headless mode for scripts and CI
+
+`run` never asks when you pass `--json` or `--allow`, or when stdin is not a terminal (a pipe, a CI job).
+Actions on the allowlist go ahead; anything else is refused and Copilot is told so, instead of the run
+hanging on a prompt. The exit code is 0 when the task finished and 1 otherwise.
+
+```sh
+m365-coding-harness run --json \
+  --allow "run:cargo test" --allow "run:cargo clippy" \
+  --allow "edit:src/**" --allow "edit:tests/**" \
+  "make the failing test in tests/parser.rs pass"
+```
+
+Allow entries are `run:<command prefix>` (whole words: `run:cargo test` allows `cargo test -p core`, not
+`cargo testx`) or `edit:<path glob>` relative to the repo root. A command with `;`, `&`, `|`, `` ` ``,
+`$(`, `>` or `<` never matches a prefix, so a listed command can't be chained into another one.
+MCP tools are allowed with `tool:<server>.<tool>`, or `tool:<server>.*` for every tool of a server.
+`--yes-edits` allows every edit. You can also list entries under `allow = [...]` in the config; they
+are added to `--allow` for headless runs.
+
+With `--json`, stdout carries one JSON object per line:
+
+| `type` | fields |
+|---|---|
+| `text` | `text`: Copilot's reply text, streamed, without tool-call blocks |
+| `tool_start` | `tool`, `args` |
+| `tool_end` | `tool`, `ok`, `output` (capped like any tool output) |
+| `approval` | `tool`, `summary`, `allowed` |
+| `notice` | `message` (retries, context compaction, …) |
+| `done` | `ok: true`, `answer`: the final reply |
+| `error` | `ok: false`, `message` |
+
+Once the task has started, the last line is always `done` or `error`. Setup problems (not logged in, a bad allow entry) go to stderr with exit code 1.
 
 ### The interface
 
@@ -138,6 +188,18 @@ Paths are confined to the repository, including through symlinks.
 `/undo` puts back the files Copilot changed in its last request (and tells Copilot), one request at a time.
 A file you changed yourself afterwards is left alone. Changes made by shell commands are not undone.
 `/diff` shows everything Copilot changed this session as one diff.
+
+### Project rules
+
+The harness reads the first of these files at the repo root and adds it to every request:
+
+1. `AGENTS.md`
+2. `CLAUDE.md`
+3. `.github/copilot-instructions.md`
+
+So a repo already set up for another coding agent works as is. The sidebar shows which file is in use (`rules: AGENTS.md`).
+
+A folder can have its own `AGENTS.md` (or `CLAUDE.md`) with rules for the code inside it, such as `web/AGENTS.md` saying "use pnpm". These are added only once Copilot reads, edits or lists something in that folder, so they cost nothing until they matter. You'll see a line like `following web/AGENTS.md` when one is picked up; it then stays in the prompt until `/new`. Each file is cut at `agents_md_max_chars` (default 4000).
 
 ### MCP servers
 
@@ -205,7 +267,7 @@ Copilot gets the whole conversation on every turn and has no prompt caching, so 
 - Edits are sent as small search/replace snippets, never whole files.
 - An unchanged file range that is still in context is not sent again.
 - Over budget, old tool outputs shrink to one-line stubs first, then the oldest turns become short notes.
-- The system prompt is short, with a size-capped file list and your `AGENTS.md`.
+- The system prompt is short, with a size-capped file list and your project rules file.
 
 Tune `max_input_tokens` in the config once you know your tenant's real limit.
 
@@ -220,6 +282,7 @@ max_input_tokens = 24000     # estimated tokens per request (system prompt + con
 max_steps = 25               # model round trips per task
 max_calls_per_reply = 6
 auto_approve_edits = false
+allow = ["run:cargo test", "edit:src/**"]   # headless `run` only, see "Headless mode"
 shell_timeout_secs = 120
 listener_port = 51828
 
