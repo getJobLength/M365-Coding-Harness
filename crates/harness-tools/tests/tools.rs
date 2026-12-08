@@ -35,6 +35,7 @@ fn setup(answer: Approval) -> (tempfile::TempDir, ToolContext, Arc<Recorder>) {
         root,
         approver: rec.clone(),
         limits: Limits::default(),
+        journal: Default::default(),
     };
     (dir, ctx, rec)
 }
@@ -214,4 +215,74 @@ async fn shell_keeps_quotes_and_failure_codes() {
         .await
         .unwrap();
     assert!(!out.starts_with("exit code: 0"), "{out}");
+}
+
+#[tokio::test]
+async fn several_edits_in_one_call_are_one_approval_and_undo_together() {
+    let (_d, ctx, rec) = setup(Approval::Yes);
+    ctx.journal.begin_turn("rename x");
+    let out = run(
+        &ctx,
+        "edit_file",
+        json!({"path": "src/main.rs", "edits": [
+            {"old": "let x = 1;", "new": "let y = 2;"},
+            {"old": "{x}", "new": "{y}"}
+        ]}),
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("2 edits"), "{out}");
+    assert_eq!(
+        rec.seen.lock().unwrap().len(),
+        1,
+        "one approval for the batch"
+    );
+    let text = std::fs::read_to_string(ctx.root.join("src/main.rs")).unwrap();
+    assert!(text.contains("let y = 2;") && text.contains("{y}"));
+
+    // A failing edit in a batch changes nothing and says which one failed.
+    let err = run(
+        &ctx,
+        "edit_file",
+        json!({"path": "src/main.rs", "edits": [
+            {"old": "let y = 2;", "new": "let z = 3;"},
+            {"old": "not there", "new": "x"}
+        ]}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.starts_with("edit 2 of 2:"), "{err}");
+
+    run(
+        &ctx,
+        "write_file",
+        json!({"path": "NEW.md", "content": "hi\n"}),
+    )
+    .await
+    .unwrap();
+    let diff = harness_tools::session_diff(&ctx.journal, &ctx.root);
+    assert!(
+        diff.contains("+    let y = 2;") && diff.contains("+++ b/NEW.md"),
+        "{diff}"
+    );
+
+    let r = ctx.journal.undo_last().unwrap();
+    assert_eq!(r.restored.len(), 2);
+    assert!(!ctx.root.join("NEW.md").exists());
+    let text = std::fs::read_to_string(ctx.root.join("src/main.rs")).unwrap();
+    assert!(text.contains("let x = 1;"));
+    assert!(harness_tools::session_diff(&ctx.journal, &ctx.root).is_empty());
+}
+
+#[tokio::test]
+async fn declined_edit_is_not_journaled() {
+    let (_d, ctx, _) = setup(Approval::No { reason: None });
+    ctx.journal.begin_turn("t");
+    let _ = run(
+        &ctx,
+        "edit_file",
+        json!({"path": "src/main.rs", "old": "let x = 1;", "new": "let x = 2;"}),
+    )
+    .await;
+    assert_eq!(ctx.journal.undoable(), 0);
 }

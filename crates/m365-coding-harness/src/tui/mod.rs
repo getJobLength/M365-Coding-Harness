@@ -29,7 +29,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::models::ModelControl;
 pub use state::{AppState, Block, ModelPicker, ModelRow, Session, SessionPicker};
-pub use worker::{ChannelApprover, UiEvent, UiTx, WorkerCmd};
+pub use worker::{ChannelApprover, UiEvent, UiTx, WorkerCmd, undo_message};
 
 pub struct Channels {
     pub ui_tx: UiTx,
@@ -356,6 +356,16 @@ impl Controller {
                 s.push(Block::Notice("new conversation".into()));
             }
             "clear" => s.blocks.clear(),
+            "undo" => {
+                if s.busy() {
+                    s.push(Block::Error("Copilot is still working; stop it (esc) first".into()));
+                } else {
+                    let _ = self.cmd_tx.send(WorkerCmd::Undo);
+                }
+            }
+            "diff" => {
+                let _ = self.cmd_tx.send(WorkerCmd::Diff);
+            }
             "tokens" => {
                 let (u, m) = s.tokens;
                 s.push(Block::Notice(format!("~{u} of {m} tokens in context")));
@@ -378,7 +388,7 @@ impl Controller {
                 s.push(Block::Notice(format!("theme: {}", s.theme.name)));
             }
             "help" => s.push(Block::Notice(
-                "f2 next model · /models pick or learn a model · enter send · shift+enter / ctrl+j newline · esc stop · ctrl+c quit · pgup/pgdn or wheel scroll · end follow · ctrl+b sidebar · ctrl+p commands · ctrl+u clear line · ↑↓ history · !cmd runs a shell command yourself".into(),
+                "f2 next model · /models pick or learn a model · /undo last change · /diff session changes · enter send · shift+enter / ctrl+j newline · esc stop · ctrl+c quit · pgup/pgdn or wheel scroll · end follow · ctrl+b sidebar · ctrl+p commands · ctrl+u clear line · ↑↓ history · !cmd runs a shell command yourself".into(),
             )),
             "exit" | "quit" | "q" => s.should_quit = true,
             other => s.push(Block::Error(format!("unknown command /{other}; try /help"))),
@@ -1010,6 +1020,7 @@ mod tests {
                 root: dir.path().to_path_buf(),
                 approver: Arc::new(ChannelApprover::new(ctl.ui_tx.clone(), false)),
                 limits: harness_core::Limits::default(),
+                journal: Default::default(),
             },
             "sys".into(),
             harness_core::AgentConfig::default(),

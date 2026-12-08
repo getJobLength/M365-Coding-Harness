@@ -33,6 +33,8 @@ pub enum Block {
     },
     Notice(String),
     Error(String),
+    /// A unified diff (from /diff).
+    Diff(String),
     Shell {
         command: String,
         output: String,
@@ -99,6 +101,14 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "/models",
         help: "pick, learn or forget a Copilot model",
+    },
+    SlashCommand {
+        name: "/undo",
+        help: "put back the files Copilot changed in the last request",
+    },
+    SlashCommand {
+        name: "/diff",
+        help: "show everything changed this session",
     },
     SlashCommand {
         name: "/resume",
@@ -291,6 +301,13 @@ impl AppState {
                 }
             }
             UiEvent::Notice(n) => self.blocks.push(Block::Notice(n)),
+            UiEvent::Diff(d) if d.trim().is_empty() => self
+                .blocks
+                .push(Block::Notice("no file changes this session".into())),
+            UiEvent::Diff(d) => self.blocks.push(Block::Diff(d)),
+            UiEvent::Undone(still_changed) => {
+                self.files_touched = still_changed.into_iter().collect();
+            }
             // Handled by the controller, which owns the model store.
             UiEvent::Captured(_) => {}
             UiEvent::Approval(request, reply) => {

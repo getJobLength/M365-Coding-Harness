@@ -150,6 +150,44 @@ impl Agent {
         &self.transcript
     }
 
+    /// Files changed this session (see [`crate::journal::FileJournal`]).
+    pub fn journal(&self) -> &crate::journal::FileJournal {
+        &self.ctx.journal
+    }
+
+    pub fn root(&self) -> &std::path::Path {
+        &self.ctx.root
+    }
+
+    /// Put back the files the last request changed, and tell Copilot.
+    pub fn undo_last(&mut self) -> Option<crate::journal::UndoReport> {
+        let report = self.ctx.journal.undo_last()?;
+        let name = |p: &std::path::PathBuf| {
+            p.strip_prefix(&self.ctx.root)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .replace('\\', "/")
+        };
+        let restored: Vec<String> = report.restored.iter().map(name).collect();
+        if !restored.is_empty() {
+            self.read_cache_clear();
+            self.transcript.push(
+                EntryRole::User,
+                format!(
+                    "(I undid your changes to {} from my request \"{}\"; those files are back as they were before it. Read them again before editing.)",
+                    restored.join(", "),
+                    shorten(&report.label, 80)
+                ),
+                None,
+            );
+        }
+        Some(report)
+    }
+
+    fn read_cache_clear(&mut self) {
+        self.reads.clear();
+    }
+
     /// Continue an earlier conversation.
     pub fn restore(&mut self, transcript: Transcript) {
         self.transcript = transcript;
@@ -183,6 +221,7 @@ impl Agent {
         events: &mut dyn AgentEvents,
     ) -> Result<String, AgentError> {
         self.transcript.next_step();
+        self.ctx.journal.begin_turn(input);
         self.transcript.push(EntryRole::User, input, None);
         if let Some((note, summary)) = self.hints.as_ref().and_then(|h| h(input)) {
             events.on_notice(&summary);
@@ -381,6 +420,7 @@ mod tests {
             root: std::env::temp_dir(),
             approver: Arc::new(AlwaysApprove),
             limits: Limits::default(),
+            journal: Default::default(),
         };
         Agent::new(backend, tools, ctx, "system".into(), AgentConfig::default())
     }
