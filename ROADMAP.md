@@ -1,7 +1,7 @@
 # Roadmap
 
 Ordered by value: what saves the most time or friction in daily use comes first.
-Each item ships as its own pull request, and the next one starts after the previous one has been reviewed.
+Each item shipped as its own pull request.
 
 The official Microsoft Graph Copilot Chat API needs a tenant admin to consent to an app registration, which
 is not available to us, so every item stays on the Substrate ChatHub route the harness uses today.
@@ -9,13 +9,13 @@ is not available to us, so every item stays on the Substrate ChatHub route the h
 | # | Feature | Status |
 | --- | --- | --- |
 | 1 | [Login that lasts](#1-login-that-lasts) | dropped |
-| 2 | [Saved sessions and `/resume`](#2-saved-sessions-and-resume) | in review |
-| 3 | [Smarter context](#3-smarter-context) | planned |
-| 4 | [Better editing and `/undo`](#4-better-editing-and-undo) | planned |
-| 5 | [Project rules file](#5-project-rules-file) | mostly done |
-| 6 | [Headless mode for scripts](#6-headless-mode-for-scripts) | planned |
-| 7 | [MCP support](#7-mcp-support) | planned |
-| 8 | [Windows polish and releases](#8-windows-polish-and-releases) | blocked on the `workflow` scope |
+| 2 | [Saved sessions and `/resume`](#2-saved-sessions-and-resume) | done in 1.0 (PR 8) |
+| 3 | [Smarter context](#3-smarter-context) | done in 1.0 (PR 9) |
+| 4 | [Better editing and `/undo`](#4-better-editing-and-undo) | done in 1.0 (PR 10) |
+| 5 | [Project rules file](#5-project-rules-file) | done in 1.0 (PR 11) |
+| 6 | [Headless mode for scripts](#6-headless-mode-for-scripts) | done in 1.0 (PR 12) |
+| 7 | [MCP support](#7-mcp-support) | done in 1.0 (PR 13), stdio only |
+| 8 | [Windows polish and releases](#8-windows-polish-and-releases) | done in 1.0 (PR 14) |
 
 ## 1. Login that lasts
 
@@ -33,37 +33,39 @@ Every session is saved with its repo, model and a title. `-c` continues the last
 
 ## 3. Smarter context
 
-- Rank files for each task (repo map plus `grep` on the words in the task) and include the best matches.
-- Summarise old turns with Copilot instead of only cutting them, so long sessions stay under the limit.
-- Show what was dropped in the context meter.
+- Each request comes with the files that look relevant (repo search on the words in the request).
+- Old steps are folded into notes that keep which files were read and changed, instead of being cut.
+- The context meter shows how many steps were summarised.
 
 ## 4. Better editing and `/undo`
 
-- Let one edit call change several snippets in a file, approved as one diff.
-- Snapshot touched files before each turn (git stash-style objects, or a copy when the folder is not a git
-  repo) so `/undo` rolls back the last turn.
+- One edit call can change several snippets in a file, approved as one diff.
+- Files are snapshotted before Copilot changes them, so `/undo` rolls back the last request.
 - `/diff` shows everything the session changed.
 
 ## 5. Project rules file
 
-`AGENTS.md` in the repo root is already read and sent with every request. Still to do: also read
-`CLAUDE.md` or `.github/copilot-instructions.md` when there is no `AGENTS.md`, read nested rule files for
-the folder being edited, and show in the sidebar which rules file is in use.
+`AGENTS.md`, else `CLAUDE.md`, else `.github/copilot-instructions.md` is sent with every request. A folder's
+own `AGENTS.md` or `CLAUDE.md` is added once Copilot works inside it, and the sidebar shows the rules file in use.
 
 ## 6. Headless mode for scripts
 
-`run --json` prints events as JSON lines, and `--allow` takes an allowlist of commands and paths that may run
-without asking, so the harness can run in CI or from other tools. Anything outside the list still fails
-instead of asking.
+`run --json` prints events as JSON lines, and `--allow` takes an allowlist of commands, paths and MCP tools
+that may run without asking, so the harness can run in CI or from other tools. Anything outside the list is
+refused instead of asking.
 
 ## 7. MCP support
 
-Read MCP servers from the config (stdio first, then HTTP), list their tools to Copilot next to the built-in
-ones, and route calls through the same approval cards.
+MCP servers from the config (stdio) list their tools to Copilot next to the built-in ones, and calls go
+through the same approval cards. Still to do: HTTP servers.
 
 ## 8. Windows polish and releases
 
-- Run CI on `windows-latest` as well as macOS and Linux.
-- Build binaries on each tag and attach them to a GitHub Release; later a winget manifest.
+- CI runs on `windows-latest` as well as macOS and Linux.
+- Each `v*` tag builds binaries and attaches them to a GitHub Release. Still to do: a winget manifest.
 
-Both need the GitHub `workflow` scope for the token that pushes workflow files.
+## Next
+
+- MCP over HTTP.
+- A winget manifest and a Homebrew tap.
+- Signed binaries.

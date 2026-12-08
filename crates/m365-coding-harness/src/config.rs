@@ -24,7 +24,8 @@ pub struct Config {
     pub listener_port: u16,
     pub auto_approve_edits: bool,
     /// Headless `run` only: actions that may go ahead without asking, as
-    /// `run:<command prefix>` or `edit:<path glob>`. Merged with `--allow`.
+    /// `run:<command prefix>`, `edit:<path glob>` or `tool:<server>.<tool>`.
+    /// Merged with `--allow`.
     pub allow: Vec<String>,
     /// Keep the token in the macOS Keychain instead of an owner-only file.
     /// macOS asks for the Keychain password after every reinstall.
