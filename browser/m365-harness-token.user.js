@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         M365 Coding Harness token bridge
 // @namespace    m365-coding-harness
-// @version      0.1.0
-// @description  Sends the Copilot chathub session URL to your local m365-coding-harness (127.0.0.1 only).
+// @version      0.2.0
+// @description  Sends the Copilot chathub session URL, and the chat request settings for learning models, to your local m365-coding-harness (127.0.0.1 only).
 // @match        https://m365.cloud.microsoft/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
@@ -18,6 +18,11 @@
 // in the URL. This script wraps the page's WebSocket constructor, and when such
 // a socket opens it POSTs that URL to the harness on 127.0.0.1 with your
 // pairing key. Nothing is sent anywhere else.
+//
+// For model switching it also copies each chat request the page sends on that
+// socket to /capture, after deleting your message text and earlier messages.
+// The harness only keeps it while you run `models learn <name>` (or
+// `/models learn <name>` in the app), and then drops ids and timestamps too.
 //
 // Setup: run `m365-coding-harness login --listen`, then use the Tampermonkey
 // menu entry "Set pairing key" and paste the key it prints.
@@ -58,6 +63,34 @@
     });
   }
 
+  function capture(frame) {
+    const key = GM_getValue("pairingKey", "");
+    if (!key || typeof frame !== "string") return;
+    for (const record of frame.split("\x1e")) {
+      if (!record.trim()) continue;
+      let msg;
+      try {
+        msg = JSON.parse(record);
+      } catch (_) {
+        continue;
+      }
+      if (msg.type !== 4 || !Array.isArray(msg.arguments) || !msg.arguments[0]) continue;
+      const args = msg.arguments[0];
+      if (args.message && typeof args.message === "object") {
+        delete args.message.text;
+        delete args.message.adaptiveCards;
+      }
+      delete args.previousMessages;
+      GM_xmlhttpRequest({
+        method: "POST",
+        url: `http://127.0.0.1:${GM_getValue("port", DEFAULT_PORT)}/capture`,
+        headers: { "Content-Type": "application/json", "x-harness-key": key },
+        data: JSON.stringify({ invocation: msg }),
+        onerror: () => {},
+      });
+    }
+  }
+
   const page = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
   const Original = page.WebSocket;
   if (!Original || Original.__m365HarnessWrapped) return;
@@ -66,7 +99,18 @@
     const ws = protocols === undefined ? new Original(url) : new Original(url, protocols);
     try {
       const u = String(url);
-      if (/\/m365Copilot\/Chathub\//i.test(u) && /[?&]access_token=/.test(u)) send(u);
+      if (/\/m365Copilot\/Chathub\//i.test(u)) {
+        if (/[?&]access_token=/.test(u)) send(u);
+        const originalSend = ws.send;
+        ws.send = function (data) {
+          try {
+            capture(data);
+          } catch (_) {
+            /* never break the page */
+          }
+          return originalSend.call(this, data);
+        };
+      }
     } catch (_) {
       /* never break the page */
     }

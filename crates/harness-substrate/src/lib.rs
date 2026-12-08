@@ -9,10 +9,12 @@ pub mod backend;
 pub mod creds;
 pub mod jwt;
 pub mod listener;
+pub mod models;
 pub mod signalr;
 pub mod store;
 
 pub use backend::{SubstrateBackend, SubstrateOptions, flatten_request};
 pub use creds::{CredError, Credentials};
-pub use listener::{ListenerConfig, serve_token_listener};
+pub use listener::{ListenerConfig, ListenerHooks, serve_token_listener};
+pub use models::{DEFAULT_MODEL, ManualModel, ModelChoice, ModelStore};
 pub use store::SecretStore;

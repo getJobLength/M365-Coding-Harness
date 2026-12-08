@@ -48,6 +48,9 @@ pub fn draw(f: &mut Frame, s: &mut AppState) {
     draw_composer(f, composer, s);
     draw_status(f, status, s);
     draw_popup(f, composer, s);
+    if s.model_picker.is_some() {
+        draw_model_picker(f, chat, s);
+    }
     if s.approval.is_some() {
         draw_approval(f, chat, s);
     }
@@ -374,6 +377,16 @@ fn draw_sidebar(f: &mut Frame, area: Rect, s: &AppState) {
     lines.push(Line::default());
 
     lines.push(section(t, "COPILOT"));
+    lines.push(Line::from(vec![
+        Span::styled("◆ ", t.fg(t.accent2)),
+        Span::styled(clip(&s.model, w.saturating_sub(2)), t.bold(t.text)),
+    ]));
+    if let Some(l) = &s.learning {
+        lines.push(Line::from(Span::styled(
+            clip(&format!("learning {l}…"), w),
+            t.fg(t.active),
+        )));
+    }
     if let Some(u) = &s.logged_in_as {
         lines.push(Line::from(Span::styled(clip(u, w), t.text())));
     }
@@ -513,7 +526,9 @@ fn draw_status(f: &mut Frame, area: Rect, s: &AppState) {
     };
     let left = Line::from(vec![
         chip,
-        Span::styled(format!(" ctx {pct}%"), t.muted()),
+        Span::styled(format!(" ◆ {}", s.model), t.fg(t.accent2)),
+        Span::styled("  ·  ", t.faint()),
+        Span::styled(format!("ctx {pct}%"), t.muted()),
         Span::styled("  ·  ", t.faint()),
         Span::styled(
             token,
@@ -530,15 +545,26 @@ fn draw_status(f: &mut Frame, area: Rect, s: &AppState) {
             Span::styled(format!(" {d}  "), t.faint()),
         ]
     };
-    let mut right = Vec::new();
-    if s.busy() {
-        right.extend(key("esc", "stop"));
+    // Most important last, so the front is dropped first when space is short.
+    let mut hints: Vec<(&str, &str)> = vec![("shift+enter", "newline"), ("f2", "model")];
+    hints.push(if s.busy() {
+        ("esc", "stop")
     } else {
-        right.extend(key("enter", "send"));
-        right.extend(key("shift+enter", "newline"));
+        ("enter", "send")
+    });
+    hints.extend([("ctrl+p", "commands"), ("ctrl+c", "quit")]);
+    let room = (area.width as usize).saturating_sub(left.width() + 2);
+    let width = |h: &[(&str, &str)]| h.iter().map(|(k, d)| k.len() + d.len() + 3).sum::<usize>();
+    while !hints.is_empty() && width(&hints) > room {
+        hints.remove(0);
     }
-    right.extend(key("ctrl+p", "commands"));
-    right.extend(key("ctrl+c", "quit"));
+    if s.busy() {
+        hints.retain(|(k, _)| *k != "shift+enter");
+    }
+    let mut right = Vec::new();
+    for (k, d) in hints {
+        right.extend(key(k, d));
+    }
     f.render_widget(Paragraph::new(left), area);
     f.render_widget(Paragraph::new(Line::from(right)).right_aligned(), area);
 }
@@ -587,6 +613,76 @@ fn draw_popup(f: &mut Frame, composer: Rect, s: &mut AppState) {
         ),
         area,
     );
+}
+
+fn draw_model_picker(f: &mut Frame, over: Rect, s: &mut AppState) {
+    let t = s.theme;
+    let current = s.model.clone();
+    let Some(p) = s.model_picker.as_mut() else {
+        return;
+    };
+    p.index = p.index.min(p.rows.len().saturating_sub(1));
+    let w = 64.min(over.width.saturating_sub(2));
+    let name_w = 18usize;
+    let desc_w = (w as usize).saturating_sub(name_w + 6);
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::default());
+    for (i, r) in p.rows.iter().enumerate() {
+        let sel = i == p.index;
+        let bg = if sel {
+            Style::default().bg(rgb(t.border))
+        } else {
+            Style::default()
+        };
+        let mark = if r.name == current { "● " } else { "  " };
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {mark}"), t.fg(t.ok).patch(bg)),
+            Span::styled(
+                format!("{:<name_w$}", clip(&r.name, name_w)),
+                t.bold(if sel { t.accent2 } else { t.text }).patch(bg),
+            ),
+            Span::styled(
+                format!("{:<desc_w$}", clip(&r.description, desc_w)),
+                t.muted().patch(bg),
+            ),
+        ]));
+    }
+    if p.rows.len() < 3 {
+        lines.push(Line::default());
+        lines.push(Line::from(Span::styled(
+            "  Learn the models your tenant offers: press l, name it,",
+            t.faint(),
+        )));
+        lines.push(Line::from(Span::styled(
+            "  then pick it in the Copilot web app and send a message.",
+            t.faint(),
+        )));
+    }
+    let h = (lines.len() as u16 + 3).min(over.height);
+    let area = Rect {
+        x: over.x + (over.width.saturating_sub(w)) / 2,
+        y: over.y + (over.height.saturating_sub(h)) / 3,
+        width: w,
+        height: h,
+    };
+    let key = |k: &str, d: &str| {
+        vec![
+            Span::styled(format!(" {k} "), t.chip(t.accent2)),
+            Span::styled(format!(" {d}  "), t.muted()),
+        ]
+    };
+    let mut footer = vec![Span::raw(" ")];
+    footer.extend(key("↑↓", "move"));
+    footer.extend(key("enter", "use"));
+    footer.extend(key("l", "learn new"));
+    footer.extend(key("esc", "close"));
+    let block = Frame_::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(t.fg(t.accent2))
+        .title(Span::styled(" ◆ copilot model ", t.bold(t.accent2)))
+        .title_bottom(Line::from(footer));
+    f.render_widget(Clear, area);
+    f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn draw_approval(f: &mut Frame, over: Rect, s: &mut AppState) {

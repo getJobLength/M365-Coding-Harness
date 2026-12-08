@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use harness_core::{AgentConfig, ContextBudget, Limits};
-use harness_substrate::SubstrateOptions;
+use harness_substrate::{DEFAULT_MODEL, ManualModel, SubstrateOptions};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,6 +23,10 @@ pub struct Config {
     pub shell_timeout_secs: u64,
     /// Full-screen UI theme: "aurora" (dark) or "paper" (light).
     pub theme: String,
+    /// Model used when none was picked yet ("default" = whatever Copilot picks).
+    pub model: String,
+    /// Hand-written models: a name plus fields merged into each request.
+    pub models: Vec<ManualModel>,
     pub substrate: SubstrateOptions,
 }
 
@@ -43,6 +47,8 @@ impl Default for Config {
             max_output_bytes: limits.max_output_bytes,
             shell_timeout_secs: limits.shell_timeout_secs,
             theme: "aurora".into(),
+            model: DEFAULT_MODEL.into(),
+            models: Vec::new(),
             substrate: SubstrateOptions::default(),
         }
     }
@@ -94,6 +100,11 @@ impl Paths {
             config_file: dirs.config_dir().join("config.toml"),
             data_dir: dirs.data_dir().to_path_buf(),
         })
+    }
+
+    /// Learned models and the last model picked.
+    pub fn models_file(&self) -> PathBuf {
+        self.config_file.with_file_name("models.json")
     }
 
     pub fn sessions_dir(&self) -> PathBuf {

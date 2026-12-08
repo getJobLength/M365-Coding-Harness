@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
+use futures_util::FutureExt;
 use harness_core::{
     Agent, AgentEvents, Approval, ApprovalKind, ApprovalRequest, Approver, ToolCall,
 };
@@ -33,6 +34,8 @@ pub enum UiEvent {
         output: String,
         ok: bool,
     },
+    /// A chat request copied by the userscript (for learning a model).
+    Captured(serde_json::Value),
 }
 
 #[derive(Debug)]
@@ -117,8 +120,17 @@ pub fn spawn(
             match cmd {
                 WorkerCmd::Run(text) => {
                     let mut events = ChannelEvents(tx.clone());
+                    // A panic inside the agent must not take the UI down with it.
+                    let run = std::panic::AssertUnwindSafe(agent.run_task(&text, &mut events))
+                        .catch_unwind();
                     let result = tokio::select! {
-                        r = agent.run_task(&text, &mut events) => r.map(|_| ()).map_err(|e| e.to_string()),
+                        r = run => match r {
+                            Ok(r) => r.map(|_| ()).map_err(|e| e.to_string()),
+                            Err(_) => Err(format!(
+                                "internal error: {}",
+                                super::take_panic_message().unwrap_or_else(|| "unknown panic".into())
+                            )),
+                        },
                         _ = cancel.notified() => Err("interrupted".to_string()),
                     };
                     crate::save_session(&session_file, &agent);
@@ -138,4 +150,59 @@ pub fn spawn(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use harness_core::{
+        AgentConfig, BackendError, ChatBackend, ChatRequest, Limits, ToolContext,
+        backend::DeltaSink,
+    };
+
+    struct Panics;
+
+    #[async_trait]
+    impl ChatBackend for Panics {
+        fn name(&self) -> &str {
+            "panics"
+        }
+        async fn complete(
+            &self,
+            _request: &ChatRequest,
+            _on_delta: DeltaSink<'_>,
+        ) -> Result<String, BackendError> {
+            panic!("no crypto provider");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panicking_backend_ends_the_task_with_an_error() {
+        super::super::install_panic_hook();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let approver = Arc::new(ChannelApprover::new(tx.clone(), false));
+        let agent = Agent::new(
+            Arc::new(Panics),
+            harness_tools::default_registry(),
+            ToolContext {
+                root: std::env::temp_dir(),
+                approver,
+                limits: Limits::default(),
+            },
+            "sys".into(),
+            AgentConfig::default(),
+        );
+        let file = std::env::temp_dir().join(format!("m365-w-{}.jsonl", uuid::Uuid::new_v4()));
+        spawn(agent, tx, cmd_rx, Arc::new(Notify::new()), file);
+        cmd_tx.send(WorkerCmd::Run("hi".into())).unwrap();
+        loop {
+            if let UiEvent::TaskDone(r) = rx.recv().await.unwrap() {
+                let e = r.unwrap_err();
+                assert!(e.contains("no crypto provider"), "{e}");
+                break;
+            }
+        }
+        let _ = std::panic::take_hook();
+    }
 }
