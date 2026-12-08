@@ -324,7 +324,7 @@ impl ChatBackend for SubstrateBackend {
         })?;
         if creds.is_expired() {
             return Err(BackendError::Auth(
-                "the Copilot token has expired; keep a Copilot tab open with the userscript, or run `m365-coding-harness login` again".into(),
+                "the Copilot token has expired; run `m365-coding-harness login --browser` once so the harness can refresh it itself, or run `m365-coding-harness login` again".into(),
             ));
         }
 

@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use harness_core::{AgentConfig, ContextBudget, Limits};
+use harness_substrate::browser::BrowserOptions;
 use harness_substrate::{DEFAULT_MODEL, ManualModel, SubstrateOptions};
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,62 @@ pub struct Config {
     /// Hand-written models: a name plus fields merged into each request.
     pub models: Vec<ManualModel>,
     pub substrate: SubstrateOptions,
+    /// Keeping the token fresh with the harness's own browser profile.
+    pub browser: BrowserConfig,
+}
+
+/// `[browser]`: after `login --browser`, the harness refreshes the token by
+/// opening the Copilot web app in its own headless Edge or Chrome profile.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserConfig {
+    /// Refresh automatically once `login --browser` has been run.
+    pub auto_refresh: bool,
+    /// Browser executable; Edge, then Chrome, is found automatically.
+    pub path: Option<PathBuf>,
+    /// Refresh without a window. Set to false if refreshes keep failing.
+    pub headless: bool,
+    pub start_url: String,
+    /// Refresh when the token has fewer seconds than this left.
+    pub refresh_before_secs: u64,
+    /// Give up on one refresh after this many seconds.
+    pub timeout_secs: u64,
+    /// Clear the web app's cached tokens (not your sign-in) before a refresh.
+    pub clear_site_storage: bool,
+    pub token_url_contains: String,
+    pub audience_contains: String,
+}
+
+impl Default for BrowserConfig {
+    fn default() -> Self {
+        let d = BrowserOptions::new(PathBuf::new());
+        Self {
+            auto_refresh: true,
+            path: None,
+            headless: d.headless,
+            start_url: d.start_url,
+            refresh_before_secs: 600,
+            timeout_secs: d.timeout.as_secs(),
+            clear_site_storage: d.clear_site_storage,
+            token_url_contains: d.token_url_contains,
+            audience_contains: d.audience_contains,
+        }
+    }
+}
+
+impl BrowserConfig {
+    pub fn options(&self, profile_dir: PathBuf) -> BrowserOptions {
+        BrowserOptions {
+            browser: self.path.clone(),
+            profile_dir,
+            start_url: self.start_url.clone(),
+            headless: self.headless,
+            timeout: std::time::Duration::from_secs(self.timeout_secs.max(10)),
+            clear_site_storage: self.clear_site_storage,
+            token_url_contains: self.token_url_contains.clone(),
+            audience_contains: self.audience_contains.clone(),
+        }
+    }
 }
 
 impl Default for Config {
@@ -54,6 +111,7 @@ impl Default for Config {
             model: DEFAULT_MODEL.into(),
             models: Vec::new(),
             substrate: SubstrateOptions::default(),
+            browser: BrowserConfig::default(),
         }
     }
 }
@@ -113,6 +171,11 @@ impl Paths {
 
     pub fn sessions_dir(&self) -> PathBuf {
         self.data_dir.join("sessions")
+    }
+
+    /// The browser profile `login --browser` signs in to.
+    pub fn browser_profile(&self) -> PathBuf {
+        self.data_dir.join("browser-profile")
     }
 
     pub fn history_file(&self) -> PathBuf {

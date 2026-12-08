@@ -6,6 +6,7 @@
 //! can change with any web app deploy; see the README before using it.
 
 pub mod backend;
+pub mod browser;
 pub mod creds;
 pub mod jwt;
 pub mod listener;

@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use harness_core::prompt::{PromptInputs, system_prompt};
 use harness_core::{Agent, AgentEvents, ToolContext};
+use harness_substrate::browser::{self, BrowserOptions};
 use harness_substrate::{
     Credentials, ListenerConfig, ListenerHooks, ModelStore, SecretStore, SubstrateBackend,
     serve_token_listener,
@@ -67,7 +68,12 @@ enum Command {
         /// Read the chathub URL from the clipboard (`pbpaste` on macOS, `Get-Clipboard` on Windows).
         #[arg(long, conflicts_with = "listen")]
         clipboard: bool,
+        /// Sign in once in a browser window the harness keeps, so it can refresh the token itself.
+        #[arg(long, conflicts_with_all = ["listen", "clipboard"])]
+        browser: bool,
     },
+    /// Get a fresh token now with the browser from `login --browser`.
+    Refresh,
     /// Show login state and token expiry.
     Status,
     /// Remove the stored token and pairing key.
@@ -116,6 +122,8 @@ struct App {
     store: Arc<SecretStore>,
     creds: Arc<RwLock<Option<Credentials>>>,
     models: ModelControl,
+    /// One browser refresh at a time.
+    refreshing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl App {
@@ -144,6 +152,7 @@ impl App {
             store,
             creds: Arc::new(RwLock::new(creds)),
             models,
+            refreshing: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
@@ -165,6 +174,103 @@ impl App {
             }
             None => Ok(None),
         }
+    }
+
+    fn browser_options(&self) -> BrowserOptions {
+        self.config.browser.options(self.paths.browser_profile())
+    }
+
+    /// `login --browser` has been run and refreshing is on.
+    fn browser_refresh_ready(&self) -> bool {
+        self.config.browser.auto_refresh && browser::profile_exists(&self.paths.browser_profile())
+    }
+
+    /// Get a token from the harness's browser and store it.
+    async fn refresh_with_browser(&self, interactive: bool) -> Result<Credentials> {
+        refresh_with_browser(
+            &self.browser_options(),
+            &self.store,
+            &self.creds,
+            &self.refreshing,
+            interactive,
+        )
+        .await
+    }
+
+    /// Before a session: if the token is missing or about to expire and the
+    /// browser is set up, refresh it now (headless, up to `timeout_secs`).
+    async fn ensure_fresh(&self) {
+        if !self.browser_refresh_ready() {
+            return;
+        }
+        let left = self
+            .creds
+            .read()
+            .unwrap()
+            .as_ref()
+            .map(|c| c.seconds_left().unwrap_or(i64::MAX));
+        if left.is_some_and(|s| s > 120) {
+            return;
+        }
+        eprintln!("Refreshing your Copilot token in the background browser…");
+        match self.refresh_with_browser(false).await {
+            Ok(c) => eprintln!("Token refreshed ({}).", describe_expiry(&c)),
+            Err(e) => eprintln!("warning: token refresh failed: {e}"),
+        }
+    }
+
+    /// Keeps the token fresh for the rest of the session with the browser
+    /// from `login --browser`. Reports only problems and recoveries.
+    fn spawn_browser_refresher(&self, notice: impl Fn(String) + Send + Sync + 'static) {
+        if !self.browser_refresh_ready() {
+            return;
+        }
+        let opts = self.browser_options();
+        let store = self.store.clone();
+        let creds = self.creds.clone();
+        let lock = self.refreshing.clone();
+        let before = self.config.browser.refresh_before_secs as i64;
+        tokio::spawn(async move {
+            let mut failures: u32 = 0;
+            loop {
+                let left = creds
+                    .read()
+                    .unwrap()
+                    .as_ref()
+                    .map(|c| c.seconds_left().unwrap_or(i64::MAX))
+                    .unwrap_or(0);
+                if left > before {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    continue;
+                }
+                match refresh_with_browser(&opts, &store, &creds, &lock, false).await {
+                    Ok(c) => {
+                        if failures > 0 {
+                            notice(format!("Copilot token refreshed ({})", describe_expiry(&c)));
+                        }
+                        failures = 0;
+                    }
+                    Err(e) => {
+                        let sign_in = matches!(
+                            e.downcast_ref::<browser::BrowserError>(),
+                            Some(
+                                browser::BrowserError::SignInNeeded
+                                    | browser::BrowserError::NoBrowser
+                            )
+                        );
+                        if failures == 0 || sign_in {
+                            notice(format!("token refresh failed: {e}"));
+                        }
+                        if sign_in {
+                            return;
+                        }
+                        failures += 1;
+                        let wait = (60u64 << failures.min(4)).min(900);
+                        tokio::time::sleep(Duration::from_secs(wait)).await;
+                    }
+                }
+            }
+        });
     }
 
     /// Background listener that keeps the token fresh while the userscript
@@ -205,12 +311,66 @@ impl App {
     }
 }
 
+async fn refresh_with_browser(
+    opts: &BrowserOptions,
+    store: &SecretStore,
+    creds: &RwLock<Option<Credentials>>,
+    lock: &tokio::sync::Mutex<()>,
+    interactive: bool,
+) -> Result<Credentials> {
+    let _guard = lock.lock().await;
+    let captured = browser::fetch_token(opts, interactive).await?;
+    let previous = creds.read().unwrap().clone();
+    let fresh = captured.into_credentials(previous.as_ref())?;
+    App::save_creds(store, &fresh)?;
+    *creds.write().unwrap() = Some(fresh.clone());
+    Ok(fresh)
+}
+
 fn describe_expiry(c: &Credentials) -> String {
     match c.seconds_left() {
         Some(s) if s > 0 => format!("expires in {} min", s / 60),
         Some(_) => "expired".into(),
         None => "expiry unknown".into(),
     }
+}
+
+async fn login_browser(app: &App) -> Result<()> {
+    let opts = app.browser_options();
+    let exe = browser::find_browser(opts.browser.as_deref()).context(
+        "no Edge or Chrome found; set `path` under [browser] in the config to your browser's executable",
+    )?;
+    println!("Opening {} with the harness's own profile.", exe.display());
+    println!("Sign in to Microsoft 365 there and answer \"Yes\" to \"Stay signed in?\".");
+    println!("The window closes by itself once Copilot has loaded (you have 10 minutes).");
+    let creds = app.refresh_with_browser(true).await?;
+    println!(
+        "Logged in{} ({}). Stored in {}.",
+        creds
+            .user
+            .as_ref()
+            .map(|u| format!(" as {u}"))
+            .unwrap_or_default(),
+        describe_expiry(&creds),
+        app.store.backend_name()
+    );
+    println!("Checking that a refresh works without a window…");
+    match app.refresh_with_browser(false).await {
+        Ok(_) => {
+            println!("It does. The harness now refreshes the token by itself before it runs out.")
+        }
+        Err(e) => {
+            println!("The background refresh did not work: {e}");
+            println!(
+                "Try `headless = false` under [browser] in {} (a window then flashes up for each refresh), and run `m365-coding-harness refresh` to test.",
+                app.paths.config_file.display()
+            );
+        }
+    }
+    if !app.config.browser.auto_refresh {
+        println!("Note: auto_refresh is off under [browser] in the config.");
+    }
+    Ok(())
 }
 
 async fn login(app: &App, listen: bool, clipboard: bool) -> Result<()> {
@@ -314,8 +474,24 @@ fn status(app: &App) -> Result<()> {
                 describe_expiry(c)
             );
         }
-        None => println!("Not logged in. Run `m365-coding-harness login` or `login --listen`."),
+        None => println!(
+            "Not logged in. Run `m365-coding-harness login --browser` (recommended), `login` or `login --listen`."
+        ),
     }
+    let profile = app.paths.browser_profile();
+    println!(
+        "Browser refresh: {}",
+        if !browser::profile_exists(&profile) {
+            "not set up (`m365-coding-harness login --browser`)".to_string()
+        } else if app.config.browser.auto_refresh {
+            format!(
+                "on ({} min before expiry)",
+                app.config.browser.refresh_before_secs / 60
+            )
+        } else {
+            "set up, but auto_refresh is off".to_string()
+        }
+    );
     println!("Secrets: {}", app.store.backend_name());
     println!(
         "Userscript pairing: {}",
@@ -434,6 +610,10 @@ async fn chat_tui(app: &App, root: &Path, cli: &Cli) -> Result<()> {
             let _ = error_tx.send(tui::UiEvent::Notice(e));
         },
     );
+    let notice_tx = chans.ui_tx.clone();
+    app.spawn_browser_refresher(move |m| {
+        let _ = notice_tx.send(tui::UiEvent::Notice(m));
+    });
     let opts = tui::TuiOptions {
         theme,
         session: tui::session_for(root),
@@ -458,6 +638,7 @@ async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -
         },
         |e| eprintln!("warning: {e}"),
     );
+    app.spawn_browser_refresher(|m| eprintln!("\n{m}"));
     let session_file = new_session_file(app);
     let mut printer = Printer::new();
     let mut rl = rustyline::DefaultEditor::new()?;
@@ -699,12 +880,32 @@ async fn main() -> Result<()> {
             .map_err(anyhow::Error::msg)?;
     }
     match command {
-        Command::Login { listen, clipboard } => login(&app, listen, clipboard).await,
+        Command::Login { browser: true, .. } => login_browser(&app).await,
+        Command::Login {
+            listen, clipboard, ..
+        } => login(&app, listen, clipboard).await,
+        Command::Refresh => {
+            if !browser::profile_exists(&app.paths.browser_profile()) {
+                bail!("run `m365-coding-harness login --browser` first");
+            }
+            let c = app.refresh_with_browser(false).await?;
+            println!("Token refreshed ({}).", describe_expiry(&c));
+            Ok(())
+        }
         Command::Status => status(&app),
         Command::Logout => {
             app.store.delete(KEY_CREDS).map_err(anyhow::Error::msg)?;
             app.store.delete(KEY_PAIRING).map_err(anyhow::Error::msg)?;
-            println!("Removed the stored token and pairing key.");
+            let profile = app.paths.browser_profile();
+            if profile.exists() {
+                std::fs::remove_dir_all(&profile).with_context(|| {
+                    format!(
+                        "cannot remove the browser profile at {} (is its window still open?)",
+                        profile.display()
+                    )
+                })?;
+            }
+            println!("Removed the stored token, pairing key and browser sign-in.");
             Ok(())
         }
         Command::Config => {
@@ -713,6 +914,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Run { prompt } => {
+            app.ensure_fresh().await;
             let approver = Arc::new(TerminalApprover::new(
                 cli.yes_edits || app.config.auto_approve_edits,
             ));
@@ -732,6 +934,7 @@ async fn main() -> Result<()> {
         Command::Capture { clipboard } => capture_cmd(&app, clipboard),
         Command::Models { action } => models_cmd(&app, action.unwrap_or(ModelsAction::List)).await,
         Command::Chat => {
+            app.ensure_fresh().await;
             if !cli.plain && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
                 chat_tui(&app, &root, &cli).await
             } else {

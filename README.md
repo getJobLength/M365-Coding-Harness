@@ -17,7 +17,7 @@ short-lived session token from **your own** signed-in browser, like the
   Your data stays in your tenant, as in the browser, but it is your call and your account.
 - **Human in the loop.** Every file write and every shell command asks first (edits can be auto-approved
   per session; shell commands never are). There is no unattended mode by design.
-- **Tokens** last about 60 to 75 minutes. They are stored in an owner-only file (macOS: `~/Library/Application Support/m365-coding-harness/secrets`, mode 0600; Windows: `%APPDATA%\m365-coding-harness\data\secrets`) and never logged. Set `use_keychain = true` to use the macOS Keychain instead; macOS then asks for your Keychain password after every reinstall.
+- **Tokens** last about 60 to 75 minutes; `login --browser` lets the harness renew them itself. They are stored in an owner-only file (macOS: `~/Library/Application Support/m365-coding-harness/secrets`, mode 0600; Windows: `%APPDATA%\m365-coding-harness\data\secrets`) and never logged. Set `use_keychain = true` to use the macOS Keychain instead; macOS then asks for your Keychain password after every reinstall.
 
 The wire format in `crates/harness-substrate` follows public reverse-engineering of the Copilot chat hub and
 is **not yet verified against a real tenant**. See [First run: verify the protocol](#first-run-verify-the-protocol).
@@ -49,9 +49,37 @@ On Windows, `run_shell` and `!command` use Windows PowerShell 5.1 (the model is 
 
 ## Log in
 
-You need a token from the Copilot web app. Pick one:
+You need a token from the Copilot web app. Tokens last about an hour; option A keeps them fresh for you.
 
-**A. Paste once (simplest)**
+**A. Browser sign-in (recommended: the login lasts)**
+
+```sh
+m365-coding-harness login --browser
+```
+
+Edge (or Chrome) opens with a profile that belongs to the harness. Sign in to Microsoft 365 and answer
+**Yes** to "Stay signed in?". The window closes by itself once Copilot has loaded, and the harness checks
+that it can refresh without a window. From then on, about 10 minutes before the token runs out, it starts
+that browser headless in the background, opens the Copilot web app, and takes the fresh token from the
+web app's own sign-in traffic (over the Chrome DevTools Protocol). Nothing to keep open, nothing to copy.
+
+- `m365-coding-harness refresh` gets a new token right away; `status` shows whether refresh is set up.
+- If Microsoft asks you to sign in again (new password, a policy change), the harness says so; run
+  `login --browser` again.
+- If background refreshes fail on your device, set `headless = false` under `[browser]` in the config;
+  a browser window then flashes up briefly for each refresh.
+- The profile lives next to the token (`browser-profile` in the data folder) and `logout` deletes it.
+
+```toml
+[browser]
+auto_refresh = true          # refresh in the background once `login --browser` has run
+# path = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"  # found automatically
+headless = true
+refresh_before_secs = 600
+timeout_secs = 90
+```
+
+**B. Paste once**
 
 1. Open <https://m365.cloud.microsoft/chat> in Chrome or Edge and sign in.
 2. Open DevTools (`⌥⌘I` on macOS, `F12` on Windows) → **Network** → filter `chathub`.
@@ -61,7 +89,7 @@ You need a token from the Copilot web app. Pick one:
 
 Repeat when the token expires (`m365-coding-harness status` shows how long it has left).
 
-**B. Userscript (keeps the token fresh)**
+**C. Userscript (fresh token while a Copilot tab is open)**
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) and add `browser/m365-harness-token.user.js`.
 2. Run `m365-coding-harness login --listen` and copy the pairing key it prints.
@@ -80,7 +108,7 @@ m365-coding-harness --yes-edits           # apply edits without asking (commands
 m365-coding-harness --theme paper         # light theme (default: aurora)
 m365-coding-harness --plain               # simple line prompt instead of the full-screen UI
 m365-coding-harness -m gpt-6              # pick a model (see "Switching models")
-m365-coding-harness status | logout | config | models
+m365-coding-harness status | refresh | logout | config | models
 ```
 
 Put project rules in an `AGENTS.md` at the repo root; it is included in every request.
