@@ -2,6 +2,7 @@
 
 mod config;
 mod models;
+mod sessions;
 mod tui;
 mod ui;
 
@@ -55,6 +56,18 @@ struct Cli {
     /// Model to use (see `models`); remembered for next time.
     #[arg(long, short = 'm', global = true)]
     model: Option<String>,
+    /// Continue the last session in this repository.
+    #[arg(long = "continue", short = 'c', global = true)]
+    continue_last: bool,
+    /// Continue a saved session by id (see `sessions`).
+    #[arg(
+        long,
+        short = 'r',
+        global = true,
+        value_name = "ID",
+        conflicts_with = "continue_last"
+    )]
+    resume: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -80,6 +93,12 @@ enum Command {
     },
     /// Interactive session (default).
     Chat,
+    /// List saved sessions for this repository (newest first).
+    Sessions {
+        /// Show sessions from every repository.
+        #[arg(long)]
+        all: bool,
+    },
     /// Print the config file path and effective settings.
     Config,
     /// Copy the Copilot web app's request format from a pasted WebSocket frame.
@@ -373,17 +392,71 @@ fn build_agent(
     ))
 }
 
-pub(crate) fn save_session(path: &Path, agent: &Agent) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+/// The session to continue, from `--continue` or `--resume`.
+type Resume = (sessions::SessionInfo, sessions::SavedSession);
+
+fn resume_target(app: &App, root: &Path, cli: &Cli) -> Result<Option<Resume>> {
+    let query = match (&cli.resume, cli.continue_last) {
+        (Some(id), _) => id.as_str(),
+        (None, true) => "last",
+        (None, false) => return Ok(None),
+    };
+    let info = sessions::find(&app.paths.sessions_dir(), root, query)?;
+    let saved = sessions::load(&info.path)?;
+    Ok(Some((info, saved)))
+}
+
+/// Put a saved session into the agent and the writer, and switch back to
+/// its model when that model still exists.
+fn apply_resume(
+    app: &App,
+    agent: &mut Agent,
+    writer: &mut sessions::SessionWriter,
+    (info, saved): &Resume,
+) -> Option<String> {
+    agent.restore(saved.transcript.clone());
+    writer.continue_from(info, saved.created);
+    if let Some(m) = &saved.model
+        && *m != app.models.current()
+        && app.models.select(m, false).is_ok()
+    {
+        return Some(m.clone());
     }
-    let lines: Vec<String> = agent
-        .transcript()
-        .entries
-        .iter()
-        .filter_map(|e| serde_json::to_string(e).ok())
-        .collect();
-    let _ = std::fs::write(path, lines.join("\n") + "\n");
+    None
+}
+
+fn print_sessions(app: &App, root: &Path, all: bool) {
+    let list = sessions::list(&app.paths.sessions_dir(), (!all).then_some(root));
+    if list.is_empty() {
+        println!(
+            "No saved sessions{}.",
+            if all {
+                ""
+            } else {
+                " for this repository (try --all)"
+            }
+        );
+        return;
+    }
+    for s in list {
+        let repo = if all {
+            s.root
+                .as_ref()
+                .and_then(|r| r.file_name())
+                .map(|n| format!("  [{}]", n.to_string_lossy()))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        println!(
+            "{:<16} {:>12}  {:>3} turns  {}{repo}",
+            s.id,
+            sessions::ago(s.updated),
+            s.turns,
+            s.title
+        );
+    }
+    println!("\nContinue one with `m365-coding-harness --resume <id>`, or the last with `-c`.");
 }
 
 async fn run_once(agent: &mut Agent, task: &str, printer: &mut Printer) -> bool {
@@ -405,13 +478,49 @@ async fn run_once(agent: &mut Agent, task: &str, printer: &mut Printer) -> bool 
     }
 }
 
-fn new_session_file(app: &App) -> PathBuf {
-    app.paths
-        .sessions_dir()
-        .join(format!("{}.jsonl", harness_substrate::creds::now_secs()))
+fn session_writer(app: &App, root: &Path) -> sessions::SessionWriter {
+    sessions::SessionWriter::new(
+        app.paths.sessions_dir(),
+        root.to_path_buf(),
+        app.models.clone(),
+    )
 }
 
-async fn chat_tui(app: &App, root: &Path, cli: &Cli) -> Result<()> {
+/// The last thing Copilot said in a saved session, without tool calls.
+fn last_reply(saved: &sessions::SavedSession) -> Option<String> {
+    saved
+        .transcript
+        .entries
+        .iter()
+        .rev()
+        .filter(|e| e.role == harness_core::EntryRole::Assistant)
+        .map(|e| harness_core::parse_reply(&e.content).text)
+        .find(|t| !t.trim().is_empty())
+}
+
+fn resume_plain(
+    app: &App,
+    agent: &mut Agent,
+    writer: &mut sessions::SessionWriter,
+    r: &Resume,
+    printer: &mut Printer,
+) {
+    let model = apply_resume(app, agent, writer, r);
+    printer.on_notice(&format!(
+        "continuing \"{}\" ({} turns, {})",
+        r.1.title,
+        r.1.turns(),
+        sessions::ago(r.1.updated)
+    ));
+    if let Some(m) = model {
+        printer.on_notice(&format!("model: {m}"));
+    }
+    if let Some(t) = last_reply(&r.1) {
+        printer.line(&printer.style.dim(&t));
+    }
+}
+
+async fn chat_tui(app: &App, root: &Path, cli: &Cli, resume: Option<Resume>) -> Result<()> {
     let theme_name = cli
         .theme
         .clone()
@@ -423,7 +532,12 @@ async fn chat_tui(app: &App, root: &Path, cli: &Cli) -> Result<()> {
         cli.yes_edits || app.config.auto_approve_edits,
     ));
     let auto_edits = approver.auto_edits.clone();
-    let agent = build_agent(app, root, approver, cli.trace_frames.clone())?;
+    let mut agent = build_agent(app, root, approver, cli.trace_frames.clone())?;
+    let mut writer = session_writer(app, root);
+    let resumed = resume.map(|r| {
+        apply_resume(app, &mut agent, &mut writer, &r);
+        r.1
+    });
     let capture_tx = chans.ui_tx.clone();
     let error_tx = chans.ui_tx.clone();
     app.spawn_renewal_listener(
@@ -437,7 +551,9 @@ async fn chat_tui(app: &App, root: &Path, cli: &Cli) -> Result<()> {
     let opts = tui::TuiOptions {
         theme,
         session: tui::session_for(root),
-        session_file: new_session_file(app),
+        writer,
+        resumed,
+        sessions_dir: app.paths.sessions_dir(),
         auto_edits,
         creds: app.creds.clone(),
         root: root.to_path_buf(),
@@ -446,7 +562,13 @@ async fn chat_tui(app: &App, root: &Path, cli: &Cli) -> Result<()> {
     tui::run(agent, chans, opts).await
 }
 
-async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -> Result<()> {
+async fn chat(
+    app: &App,
+    root: &Path,
+    yes_edits: bool,
+    trace: Option<PathBuf>,
+    resume: Option<Resume>,
+) -> Result<()> {
     let approver = Arc::new(TerminalApprover::new(
         yes_edits || app.config.auto_approve_edits,
     ));
@@ -458,8 +580,11 @@ async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -
         },
         |e| eprintln!("warning: {e}"),
     );
-    let session_file = new_session_file(app);
+    let mut writer = session_writer(app, root);
     let mut printer = Printer::new();
+    if let Some(r) = &resume {
+        resume_plain(app, &mut agent, &mut writer, r, &mut printer);
+    }
     let mut rl = rustyline::DefaultEditor::new()?;
     let history = app.paths.history_file();
     let _ = rl.load_history(&history);
@@ -483,7 +608,7 @@ async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -
         match input {
             "/exit" | "/quit" => break,
             "/help" => {
-                printer.line("/reset          start a fresh conversation\n/tokens         show context use\n/status         show token expiry\n/model [name]   show or switch the model\n/exit           quit");
+                printer.line("/reset          start a fresh conversation\n/resume [id]    list sessions, or continue one\n/tokens         show context use\n/status         show token expiry\n/model [name]   show or switch the model\n/exit           quit");
                 continue;
             }
             "/model" | "/models" => {
@@ -496,7 +621,23 @@ async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -
             }
             "/reset" => {
                 agent.reset();
+                writer.start_new();
                 printer.on_notice("conversation cleared");
+                continue;
+            }
+            "/resume" | "/sessions" => {
+                for s in sessions::list(&app.paths.sessions_dir(), Some(root))
+                    .iter()
+                    .take(15)
+                {
+                    printer.line(&format!(
+                        "{:<16} {:>12}  {}",
+                        s.id,
+                        sessions::ago(s.updated),
+                        s.title
+                    ));
+                }
+                printer.on_notice("continue one with /resume <id>");
                 continue;
             }
             "/tokens" => {
@@ -527,8 +668,19 @@ async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -
             }
             continue;
         }
+        if let Some(id) = input.strip_prefix("/resume ") {
+            match sessions::find(&app.paths.sessions_dir(), root, id)
+                .and_then(|info| Ok((sessions::load(&info.path)?, info)))
+            {
+                Ok((saved, info)) => {
+                    resume_plain(app, &mut agent, &mut writer, &(info, saved), &mut printer)
+                }
+                Err(e) => printer.on_notice(&e.to_string()),
+            }
+            continue;
+        }
         run_once(&mut agent, input, &mut printer).await;
-        save_session(&session_file, &agent);
+        writer.save(&agent);
     }
     if let Some(dir) = history.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -716,14 +868,23 @@ async fn main() -> Result<()> {
             let approver = Arc::new(TerminalApprover::new(
                 cli.yes_edits || app.config.auto_approve_edits,
             ));
+            let resume = resume_target(&app, &root, &cli)?;
             let mut agent = build_agent(&app, &root, approver, cli.trace_frames.clone())?;
+            let mut writer = session_writer(&app, &root);
+            if let Some(r) = &resume {
+                apply_resume(&app, &mut agent, &mut writer, r);
+            }
             let mut printer = Printer::new();
             let ok = run_once(&mut agent, &prompt.join(" "), &mut printer).await;
-            let file = app
-                .paths
-                .sessions_dir()
-                .join(format!("{}.jsonl", harness_substrate::creds::now_secs()));
-            save_session(&file, &agent);
+            writer.save(&agent);
+            eprintln!(
+                "{}",
+                printer.style.dim(&format!(
+                    "session {} (continue with -r {})",
+                    writer.id(),
+                    writer.id()
+                ))
+            );
             if !ok {
                 std::process::exit(1);
             }
@@ -731,11 +892,16 @@ async fn main() -> Result<()> {
         }
         Command::Capture { clipboard } => capture_cmd(&app, clipboard),
         Command::Models { action } => models_cmd(&app, action.unwrap_or(ModelsAction::List)).await,
+        Command::Sessions { all } => {
+            print_sessions(&app, &root, all);
+            Ok(())
+        }
         Command::Chat => {
+            let resume = resume_target(&app, &root, &cli)?;
             if !cli.plain && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
-                chat_tui(&app, &root, &cli).await
+                chat_tui(&app, &root, &cli, resume).await
             } else {
-                chat(&app, &root, cli.yes_edits, cli.trace_frames.clone()).await
+                chat(&app, &root, cli.yes_edits, cli.trace_frames.clone(), resume).await
             }
         }
     }

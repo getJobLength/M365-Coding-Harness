@@ -80,6 +80,9 @@ m365-coding-harness --yes-edits           # apply edits without asking (commands
 m365-coding-harness --theme paper         # light theme (default: aurora)
 m365-coding-harness --plain               # simple line prompt instead of the full-screen UI
 m365-coding-harness -m gpt-6              # pick a model (see "Switching models")
+m365-coding-harness -c                    # continue the last session in this repo
+m365-coding-harness --resume 1796769869-14be   # continue a session by id (see `sessions`)
+m365-coding-harness sessions [--all]      # saved sessions, newest first
 m365-coding-harness status | logout | config | models
 ```
 
@@ -101,7 +104,7 @@ result, and every edit opens as a diff card you answer with one key.
 | `shift+enter`, `alt+enter`, `ctrl+j` | new line |
 | `esc` | stop Copilot (or close the command list) |
 | `ctrl+c` | stop, clear the input, or quit when empty |
-| `ctrl+p` or `/` | commands: `/new`, `/clear`, `/models`, `/tokens`, `/status`, `/sidebar`, `/theme`, `/help`, `/exit` |
+| `ctrl+p` or `/` | commands: `/new`, `/clear`, `/resume`, `/models`, `/tokens`, `/status`, `/sidebar`, `/theme`, `/help`, `/exit` |
 | `f2` | switch to the next model |
 | `!command` | run a shell command yourself; the output stays out of Copilot's context |
 | `ctrl+b` | toggle the sidebar |

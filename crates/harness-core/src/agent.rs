@@ -89,6 +89,12 @@ impl Agent {
         &self.transcript
     }
 
+    /// Continue an earlier conversation.
+    pub fn restore(&mut self, transcript: Transcript) {
+        self.transcript = transcript;
+        self.reads.clear();
+    }
+
     pub fn reset(&mut self) {
         self.transcript = Transcript::default();
         self.reads.clear();
