@@ -80,10 +80,19 @@ m365-coding-harness --yes-edits           # apply edits without asking (commands
 m365-coding-harness --theme paper         # light theme (default: aurora)
 m365-coding-harness --plain               # simple line prompt instead of the full-screen UI
 m365-coding-harness -m gpt-6              # pick a model (see "Switching models")
+m365-coding-harness -c                    # continue the last session in this repo
+m365-coding-harness --resume 1796769869-14be   # continue a session by id (see `sessions`)
+m365-coding-harness sessions [--all]      # saved sessions, newest first
 m365-coding-harness status | logout | config | models
 ```
 
 Put project rules in an `AGENTS.md` at the repo root; it is included in every request. See [Project rules](#project-rules).
+
+With each request the harness searches the repo for the request's words (names, paths, identifiers) and
+tells Copilot which files look relevant, so it starts in the right place. Set `relevant_files = 0` in the
+config to turn this off. When a long session goes over the context budget, old tool output is shortened
+first, then the oldest steps are folded into notes that keep which files were read and changed; the
+sidebar shows how many steps were summarised.
 
 ### The interface
 
@@ -101,7 +110,7 @@ result, and every edit opens as a diff card you answer with one key.
 | `shift+enter`, `alt+enter`, `ctrl+j` | new line |
 | `esc` | stop Copilot (or close the command list) |
 | `ctrl+c` | stop, clear the input, or quit when empty |
-| `ctrl+p` or `/` | commands: `/new`, `/clear`, `/models`, `/tokens`, `/status`, `/sidebar`, `/theme`, `/help`, `/exit` |
+| `ctrl+p` or `/` | commands: `/new`, `/clear`, `/resume`, `/models`, `/tokens`, `/status`, `/sidebar`, `/theme`, `/help`, `/exit` |
 | `f2` | switch to the next model |
 | `!command` | run a shell command yourself; the output stays out of Copilot's context |
 | `ctrl+b` | toggle the sidebar |

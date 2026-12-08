@@ -5,6 +5,7 @@ mod edit;
 mod fs;
 mod git;
 mod paths;
+mod relevant;
 mod rules;
 mod search;
 mod shell;
@@ -15,6 +16,7 @@ use std::sync::Arc;
 use harness_core::ToolRegistry;
 
 pub use paths::{canonicalize, resolve};
+pub use relevant::{RelevantFile, keywords, relevant_files, relevant_files_note};
 pub use rules::{
     FOLDER_RULE_FILES, ROOT_RULE_FILES, Rules, call_path, folder_rules, project_rules,
 };

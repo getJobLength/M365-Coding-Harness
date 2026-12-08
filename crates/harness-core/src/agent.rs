@@ -47,6 +47,10 @@ pub trait AgentEvents: Send {
     fn on_notice(&mut self, _message: &str) {}
 }
 
+/// Extra context for a new request, such as files that look relevant.
+/// Returns the note to send with the request, and a short line for the UI.
+pub type TaskHints = Arc<dyn Fn(&str) -> Option<(String, String)> + Send + Sync>;
+
 /// Events sink that ignores everything.
 pub struct NoEvents;
 impl AgentEvents for NoEvents {}
@@ -71,6 +75,7 @@ pub struct Agent {
     folder_rules_hook: Option<FolderRulesHook>,
     /// Folder rules picked up so far, in the order they were found.
     folder_rules: Vec<(String, String)>,
+    hints: Option<TaskHints>,
 }
 
 impl Agent {
@@ -91,6 +96,7 @@ impl Agent {
             reads: HashMap::new(),
             folder_rules_hook: None,
             folder_rules: Vec::new(),
+            hints: None,
         }
     }
 
@@ -113,10 +119,7 @@ impl Agent {
         let mut s = self.system.clone();
         for (source, text) in &self.folder_rules {
             s.push_str(&format!(
-                "
-Folder instructions ({source}):
-{}
-",
+                "\nFolder instructions ({source}):\n{}\n",
                 text.trim()
             ));
         }
@@ -137,8 +140,21 @@ Folder instructions ({source}):
         }
     }
 
+    /// Attach hints to every new request (see [`TaskHints`]).
+    pub fn with_task_hints(mut self, hints: TaskHints) -> Self {
+        self.hints = Some(hints);
+        self
+    }
+
     pub fn transcript(&self) -> &Transcript {
         &self.transcript
+    }
+
+    /// Continue an earlier conversation.
+    pub fn restore(&mut self, transcript: Transcript) {
+        self.transcript = transcript;
+        self.reads.clear();
+        self.folder_rules.clear();
     }
 
     pub fn reset(&mut self) {
@@ -152,6 +168,11 @@ Folder instructions ({source}):
         estimate_tokens(&self.system_prompt()) + self.transcript.estimated_tokens()
     }
 
+    /// Notes standing in for older steps that were folded away.
+    pub fn summarized(&self) -> usize {
+        self.transcript.notes.len()
+    }
+
     pub fn max_input_tokens(&self) -> usize {
         self.config.budget.max_input_tokens
     }
@@ -163,6 +184,14 @@ Folder instructions ({source}):
     ) -> Result<String, AgentError> {
         self.transcript.next_step();
         self.transcript.push(EntryRole::User, input, None);
+        if let Some((note, summary)) = self.hints.as_ref().and_then(|h| h(input)) {
+            events.on_notice(&summary);
+            self.transcript.push(
+                EntryRole::Tool,
+                note,
+                Some("[relevant-file hints elided]".into()),
+            );
+        }
 
         for _ in 0..self.config.max_steps {
             let system = self.system_prompt().into_owned();
@@ -405,9 +434,7 @@ mod tests {
 
     #[tokio::test]
     async fn folder_rules_join_the_system_prompt_once() {
-        let call = "```tool_call
-{\"tool\":\"read_file\",\"args\":{\"path\":\"web/a.ts\"}}
-```";
+        let call = "```tool_call\n{\"tool\":\"read_file\",\"args\":{\"path\":\"web/a.ts\"}}\n```";
         let backend = Arc::new(ScriptedBackend::new([call, call, "done"]));
         let hook: FolderRulesHook = Arc::new(|call: &ToolCall| {
             let path = call.args["path"].as_str().unwrap_or("");
@@ -446,6 +473,69 @@ mod tests {
         a.reset();
         assert!(a.folder_rule_sources().is_empty());
         assert_eq!(a.estimated_tokens(), before);
+    }
+
+    #[tokio::test]
+    async fn task_hints_go_with_the_request() {
+        let backend = Arc::new(ScriptedBackend::new(["ok"]));
+        let mut a = agent(backend.clone()).with_task_hints(Arc::new(|task: &str| {
+            task.contains("parser").then(|| {
+                (
+                    "- src/parser.rs".to_string(),
+                    "likely files: src/parser.rs".to_string(),
+                )
+            })
+        }));
+        struct Notes(Vec<String>);
+        impl AgentEvents for Notes {
+            fn on_notice(&mut self, m: &str) {
+                self.0.push(m.to_string());
+            }
+        }
+        let mut notes = Notes(vec![]);
+        a.run_task("fix the parser", &mut notes).await.unwrap();
+        let first = &backend.requests()[0].messages[0].content;
+        assert!(
+            first.starts_with("fix the parser") && first.contains("- src/parser.rs"),
+            "{first}"
+        );
+        assert_eq!(notes.0, ["likely files: src/parser.rs"]);
+        a.run_task("thanks", &mut NoEvents)
+            .await
+            .unwrap_or_default();
+    }
+
+    #[test]
+    fn dropped_replies_are_noted_with_their_calls() {
+        let mut t = Transcript::default();
+        for i in 0..4 {
+            t.next_step();
+            t.push(
+                EntryRole::User,
+                format!("req {i} {}", "x".repeat(4_000)),
+                None,
+            );
+            t.push(
+                EntryRole::Assistant,
+                "Checking.\n```tool_call\n{\"tool\":\"read_file\",\"args\":{\"path\":\"src/a.rs\"}}\n```",
+                None,
+            );
+        }
+        t.next_step();
+        t.push(EntryRole::User, "now", None);
+        let budget = ContextBudget {
+            max_input_tokens: 600,
+            keep_recent_steps: 1,
+            ..Default::default()
+        };
+        budget.compact(&mut t, 0);
+        assert!(
+            t.notes
+                .iter()
+                .any(|n| n == "you said: Checking.; then called read_file(src/a.rs)"),
+            "{:?}",
+            t.notes
+        );
     }
 
     #[tokio::test]

@@ -74,10 +74,7 @@ mod tests {
             max_calls_per_reply: 4,
         });
         assert!(
-            s.contains(
-                "Project instructions (CLAUDE.md):
-use tabs"
-            ),
+            s.contains("Project instructions (CLAUDE.md):\nuse tabs"),
             "{s}"
         );
     }

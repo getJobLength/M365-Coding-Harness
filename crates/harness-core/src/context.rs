@@ -215,7 +215,35 @@ impl ContextBudget {
 fn note_for(e: &Entry) -> String {
     match e.role {
         EntryRole::User => format!("user asked: {}", shorten(&e.content, 200)),
-        EntryRole::Assistant => format!("you replied: {}", shorten(&e.content, 160)),
+        EntryRole::Assistant => {
+            let parsed = crate::protocol::parse_reply(&e.content);
+            let mut note = String::from("you ");
+            if !parsed.text.trim().is_empty() {
+                note.push_str(&format!("said: {}", shorten(&parsed.text, 140)));
+            }
+            if !parsed.calls.is_empty() {
+                let calls: Vec<String> = parsed
+                    .calls
+                    .iter()
+                    .map(|c| {
+                        let target = ["path", "pattern", "command"]
+                            .iter()
+                            .find_map(|k| c.args.get(*k).and_then(|v| v.as_str()))
+                            .map(|t| format!("({})", shorten(t, 60)))
+                            .unwrap_or_default();
+                        format!("{}{target}", c.tool)
+                    })
+                    .collect();
+                if note.len() > 4 {
+                    note.push_str("; then ");
+                }
+                note.push_str(&format!("called {}", calls.join(", ")));
+            }
+            if note == "you " {
+                note.push_str("replied (empty)");
+            }
+            note
+        }
         EntryRole::Tool => shorten(e.stub.as_deref().unwrap_or(&e.content), 160),
     }
 }

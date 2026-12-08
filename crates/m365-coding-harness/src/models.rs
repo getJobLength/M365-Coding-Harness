@@ -48,7 +48,7 @@ impl ModelControl {
         self.store.lock().unwrap().current.clone()
     }
 
-    fn find(&self, name: &str) -> Option<ModelChoice> {
+    pub fn find(&self, name: &str) -> Option<ModelChoice> {
         let wanted = name.trim().to_ascii_lowercase();
         self.choices()
             .into_iter()
