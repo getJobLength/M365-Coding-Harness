@@ -33,6 +33,8 @@ pub enum Block {
     },
     Notice(String),
     Error(String),
+    /// A unified diff (from /diff).
+    Diff(String),
     Shell {
         command: String,
         output: String,
@@ -57,6 +59,12 @@ pub struct ModelRow {
 
 pub struct ModelPicker {
     pub rows: Vec<ModelRow>,
+    pub index: usize,
+}
+
+/// The `/resume` list.
+pub struct SessionPicker {
+    pub rows: Vec<crate::sessions::SessionInfo>,
     pub index: usize,
 }
 
@@ -93,6 +101,18 @@ pub const COMMANDS: &[SlashCommand] = &[
         help: "pick, learn or forget a Copilot model",
     },
     SlashCommand {
+        name: "/undo",
+        help: "put back the files Copilot changed in the last request",
+    },
+    SlashCommand {
+        name: "/diff",
+        help: "show everything changed this session",
+    },
+    SlashCommand {
+        name: "/resume",
+        help: "continue a saved session",
+    },
+    SlashCommand {
         name: "/sidebar",
         help: "show or hide the sidebar",
     },
@@ -121,6 +141,8 @@ pub struct AppState {
     /// Lines scrolled up from the bottom; 0 follows new output.
     pub scroll_from_bottom: usize,
     pub tokens: (usize, usize),
+    /// Older steps folded into notes to stay under the budget.
+    pub summarized: usize,
     pub token_secs_left: Option<i64>,
     pub logged_in_as: Option<String>,
     pub files_touched: BTreeSet<String>,
@@ -132,6 +154,7 @@ pub struct AppState {
     /// Name of the model used for the next request.
     pub model: String,
     pub model_picker: Option<ModelPicker>,
+    pub session_picker: Option<SessionPicker>,
     /// Some(name) while waiting for a captured request to learn `name`.
     pub learning: Option<String>,
     filter: StreamFilter,
@@ -149,6 +172,7 @@ impl AppState {
             approval: None,
             scroll_from_bottom: 0,
             tokens: (0, 0),
+            summarized: 0,
             token_secs_left: None,
             logged_in_as: None,
             files_touched: BTreeSet::new(),
@@ -159,6 +183,7 @@ impl AppState {
             should_quit: false,
             model: harness_substrate::DEFAULT_MODEL.into(),
             model_picker: None,
+            session_picker: None,
             learning: None,
             filter: StreamFilter::default(),
         }
@@ -175,10 +200,44 @@ impl AppState {
             || t.contains(char::is_whitespace)
             || self.approval.is_some()
             || self.model_picker.is_some()
+            || self.session_picker.is_some()
         {
             return Vec::new();
         }
         COMMANDS.iter().filter(|c| c.name.starts_with(t)).collect()
+    }
+
+    /// Show a saved conversation: your messages, Copilot's replies and its
+    /// tool calls (results are not kept in detail).
+    pub fn replay(&mut self, transcript: &harness_core::Transcript) {
+        use harness_core::EntryRole;
+        for e in &transcript.entries {
+            match e.role {
+                EntryRole::User => self.blocks.push(Block::User(e.content.clone())),
+                EntryRole::Assistant => {
+                    let parsed = harness_core::parse_reply(&e.content);
+                    if !parsed.text.trim().is_empty() {
+                        self.blocks.push(Block::Assistant {
+                            text: parsed.text.trim_end().to_string(),
+                            done: true,
+                        });
+                    }
+                    for call in parsed.calls {
+                        if (call.tool == "edit_file" || call.tool == "write_file")
+                            && let Some(p) = call.args.get("path").and_then(|v| v.as_str())
+                        {
+                            self.files_touched.insert(p.to_string());
+                        }
+                        self.blocks.push(Block::Tool {
+                            name: call.tool.clone(),
+                            summary: call_summary(&call),
+                            status: ToolStatus::Ok(String::new()),
+                        });
+                    }
+                }
+                EntryRole::Tool => {}
+            }
+        }
     }
 
     pub fn push(&mut self, block: Block) {
@@ -240,6 +299,13 @@ impl AppState {
                 }
             }
             UiEvent::Notice(n) => self.blocks.push(Block::Notice(n)),
+            UiEvent::Diff(d) if d.trim().is_empty() => self
+                .blocks
+                .push(Block::Notice("no file changes this session".into())),
+            UiEvent::Diff(d) => self.blocks.push(Block::Diff(d)),
+            UiEvent::Undone(still_changed) => {
+                self.files_touched = still_changed.into_iter().collect();
+            }
             // Handled by the controller, which owns the model store.
             UiEvent::Captured(_) => {}
             UiEvent::Approval(request, reply) => {
@@ -273,7 +339,14 @@ impl AppState {
                     }
                 }
             }
-            UiEvent::Tokens { used, max } => self.tokens = (used, max),
+            UiEvent::Tokens {
+                used,
+                max,
+                summarized,
+            } => {
+                self.tokens = (used, max);
+                self.summarized = summarized;
+            }
             UiEvent::ShellDone {
                 command,
                 output,

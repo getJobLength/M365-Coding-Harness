@@ -15,6 +15,9 @@ pub struct Config {
     pub max_steps: usize,
     pub max_calls_per_reply: usize,
     pub repo_map_entries: usize,
+    /// Files suggested to Copilot with each request (found by searching the
+    /// repo for the request's words); 0 turns this off.
+    pub relevant_files: usize,
     pub agents_md_max_chars: usize,
     pub listener_port: u16,
     pub auto_approve_edits: bool,
@@ -43,6 +46,7 @@ impl Default for Config {
             max_steps: 25,
             max_calls_per_reply: 6,
             repo_map_entries: 200,
+            relevant_files: 6,
             agents_md_max_chars: 4_000,
             listener_port: 51828,
             auto_approve_edits: false,

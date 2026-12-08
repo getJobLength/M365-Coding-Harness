@@ -1,7 +1,6 @@
 //! Runs the agent off the UI thread and bridges its events and approvals
 //! into channel messages.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -11,6 +10,8 @@ use harness_core::{
     Agent, AgentEvents, Approval, ApprovalKind, ApprovalRequest, Approver, ToolCall,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
+
+use crate::sessions::{SavedSession, SessionInfo, SessionWriter};
 
 #[derive(Debug)]
 pub enum UiEvent {
@@ -28,12 +29,18 @@ pub enum UiEvent {
     Tokens {
         used: usize,
         max: usize,
+        /// Older steps folded into notes.
+        summarized: usize,
     },
     ShellDone {
         command: String,
         output: String,
         ok: bool,
     },
+    /// The session's changes as one diff (empty: none).
+    Diff(String),
+    /// Files put back by /undo.
+    Undone(Vec<String>),
     /// A chat request copied by the userscript (for learning a model).
     Captured(serde_json::Value),
 }
@@ -42,6 +49,10 @@ pub enum UiEvent {
 pub enum WorkerCmd {
     Run(String),
     Reset,
+    Undo,
+    Diff,
+    /// Continue a saved session.
+    Resume(Box<(SessionInfo, SavedSession)>),
 }
 
 pub type UiTx = mpsc::UnboundedSender<UiEvent>;
@@ -68,6 +79,49 @@ impl AgentEvents for ChannelEvents {
     fn on_notice(&mut self, message: &str) {
         let _ = self.0.send(UiEvent::Notice(message.to_string()));
     }
+}
+
+/// What /undo did, in one line.
+pub fn undo_message(r: &harness_core::UndoReport, root: &std::path::Path) -> String {
+    let name = |p: &std::path::PathBuf| {
+        p.strip_prefix(root)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    let mut msg = if r.restored.is_empty() {
+        "undo: nothing restored".to_string()
+    } else {
+        format!(
+            "undid \"{}\": restored {}",
+            harness_core::context::shorten(&r.label, 50),
+            r.restored.iter().map(name).collect::<Vec<_>>().join(", ")
+        )
+    };
+    if !r.skipped.is_empty() {
+        msg.push_str(&format!(
+            "; left {} as is (changed since Copilot wrote it)",
+            r.skipped.iter().map(name).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    msg.push_str(". Changes made by shell commands are not undone.");
+    msg
+}
+
+/// Files that still differ from the start of the session.
+fn files_now_changed(agent: &Agent) -> Vec<String> {
+    let root = agent.root();
+    agent
+        .journal()
+        .session_changes()
+        .into_iter()
+        .map(|(p, _)| {
+            p.strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect()
 }
 
 /// Approver that asks the UI and waits for its answer.
@@ -109,12 +163,13 @@ pub fn spawn(
     tx: UiTx,
     mut commands: mpsc::UnboundedReceiver<WorkerCmd>,
     cancel: Arc<Notify>,
-    session_file: PathBuf,
+    mut writer: SessionWriter,
 ) {
     tokio::spawn(async move {
         let _ = tx.send(UiEvent::Tokens {
             used: agent.estimated_tokens(),
             max: agent.max_input_tokens(),
+            summarized: agent.summarized(),
         });
         while let Some(cmd) = commands.recv().await {
             match cmd {
@@ -133,18 +188,47 @@ pub fn spawn(
                         },
                         _ = cancel.notified() => Err("interrupted".to_string()),
                     };
-                    crate::save_session(&session_file, &agent);
+                    writer.save(&agent);
                     let _ = tx.send(UiEvent::Tokens {
                         used: agent.estimated_tokens(),
                         max: agent.max_input_tokens(),
+                        summarized: agent.summarized(),
                     });
                     let _ = tx.send(UiEvent::TaskDone(result));
                 }
+                WorkerCmd::Undo => {
+                    let msg = match agent.undo_last() {
+                        None => {
+                            "nothing to undo: Copilot has not changed any files yet".to_string()
+                        }
+                        Some(r) => undo_message(&r, agent.root()),
+                    };
+                    let _ = tx.send(UiEvent::Notice(msg));
+                    let _ = tx.send(UiEvent::Undone(files_now_changed(&agent)));
+                }
+                WorkerCmd::Diff => {
+                    let _ = tx.send(UiEvent::Diff(harness_tools::session_diff(
+                        agent.journal(),
+                        agent.root(),
+                    )));
+                }
                 WorkerCmd::Reset => {
                     agent.reset();
+                    writer.start_new();
                     let _ = tx.send(UiEvent::Tokens {
                         used: agent.estimated_tokens(),
                         max: agent.max_input_tokens(),
+                        summarized: agent.summarized(),
+                    });
+                }
+                WorkerCmd::Resume(r) => {
+                    let (info, saved) = *r;
+                    agent.restore(saved.transcript);
+                    writer.continue_from(&info, saved.created);
+                    let _ = tx.send(UiEvent::Tokens {
+                        used: agent.estimated_tokens(),
+                        max: agent.max_input_tokens(),
+                        summarized: agent.summarized(),
                     });
                 }
             }
@@ -189,12 +273,18 @@ mod tests {
                 root: std::env::temp_dir(),
                 approver,
                 limits: Limits::default(),
+                journal: Default::default(),
             },
             "sys".into(),
             AgentConfig::default(),
         );
-        let file = std::env::temp_dir().join(format!("m365-w-{}.jsonl", uuid::Uuid::new_v4()));
-        spawn(agent, tx, cmd_rx, Arc::new(Notify::new()), file);
+        let dir = std::env::temp_dir().join(format!("m365-w-{}", uuid::Uuid::new_v4()));
+        let writer = SessionWriter::new(
+            dir,
+            std::env::temp_dir(),
+            super::super::tests_support::test_models(),
+        );
+        spawn(agent, tx, cmd_rx, Arc::new(Notify::new()), writer);
         cmd_tx.send(WorkerCmd::Run("hi".into())).unwrap();
         loop {
             if let UiEvent::TaskDone(r) = rx.recv().await.unwrap() {

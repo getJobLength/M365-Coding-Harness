@@ -48,6 +48,9 @@ pub fn draw(f: &mut Frame, s: &mut AppState) {
     draw_composer(f, composer, s);
     draw_status(f, status, s);
     draw_popup(f, composer, s);
+    if s.session_picker.is_some() {
+        draw_session_picker(f, chat, s);
+    }
     if s.model_picker.is_some() {
         draw_model_picker(f, chat, s);
     }
@@ -209,6 +212,25 @@ pub fn conversation_lines(s: &AppState, width: usize) -> Vec<Line<'static>> {
                 for (j, piece) in textwrap::wrap(e, inner).into_iter().enumerate() {
                     let p = if j == 0 { "  ✗ " } else { "    " };
                     out.push(Line::from(Span::styled(format!("{p}{piece}"), t.fg(t.err))));
+                }
+                out.push(Line::default());
+            }
+            Block::Diff(diff) => {
+                for l in diff.lines() {
+                    let style = if l.starts_with("+++") || l.starts_with("---") {
+                        t.bold(t.text)
+                    } else if l.starts_with('+') {
+                        t.fg(t.ok)
+                    } else if l.starts_with('-') {
+                        t.fg(t.err)
+                    } else if l.starts_with("@@") {
+                        t.fg(t.accent2)
+                    } else {
+                        t.muted()
+                    };
+                    for piece in markdown::hard_wrap(l, inner.saturating_sub(2)) {
+                        out.push(Line::from(Span::styled(format!("  {piece}"), style)));
+                    }
                 }
                 out.push(Line::default());
             }
@@ -374,6 +396,12 @@ fn draw_sidebar(f: &mut Frame, area: Rect, s: &AppState) {
         ),
         Span::styled(format!("  {pct}%"), t.faint()),
     ]));
+    if s.summarized > 0 {
+        lines.push(Line::from(Span::styled(
+            format!("{} older steps summarised", s.summarized),
+            t.faint(),
+        )));
+    }
     lines.push(Line::default());
 
     lines.push(section(t, "COPILOT"));
@@ -680,6 +708,69 @@ fn draw_model_picker(f: &mut Frame, over: Rect, s: &mut AppState) {
         .border_type(BorderType::Rounded)
         .border_style(t.fg(t.accent2))
         .title(Span::styled(" ◆ copilot model ", t.bold(t.accent2)))
+        .title_bottom(Line::from(footer));
+    f.render_widget(Clear, area);
+    f.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+fn draw_session_picker(f: &mut Frame, over: Rect, s: &mut AppState) {
+    let t = s.theme;
+    let Some(p) = s.session_picker.as_mut() else {
+        return;
+    };
+    p.index = p.index.min(p.rows.len().saturating_sub(1));
+    let w = 76.min(over.width.saturating_sub(2));
+    let when_w = 13usize;
+    let title_w = (w as usize).saturating_sub(when_w + 6);
+    // Keep the selection in view.
+    let visible = (over.height as usize).saturating_sub(5).max(1);
+    let first = p.index.saturating_sub(visible.saturating_sub(1));
+    let mut lines: Vec<Line> = vec![Line::default()];
+    for (i, r) in p.rows.iter().enumerate().skip(first).take(visible) {
+        let sel = i == p.index;
+        let bg = if sel {
+            Style::default().bg(rgb(t.border))
+        } else {
+            Style::default()
+        };
+        let title = if r.title.is_empty() {
+            "(untitled)"
+        } else {
+            &r.title
+        };
+        lines.push(Line::from(vec![
+            Span::styled("  ", bg),
+            Span::styled(
+                format!("{:<title_w$}", clip(title, title_w)),
+                t.bold(if sel { t.accent2 } else { t.text }).patch(bg),
+            ),
+            Span::styled(
+                format!("{:>when_w$}  ", crate::sessions::ago(r.updated)),
+                t.muted().patch(bg),
+            ),
+        ]));
+    }
+    let h = (lines.len() as u16 + 3).min(over.height);
+    let area = Rect {
+        x: over.x + (over.width.saturating_sub(w)) / 2,
+        y: over.y + (over.height.saturating_sub(h)) / 3,
+        width: w,
+        height: h,
+    };
+    let key = |k: &str, d: &str| {
+        vec![
+            Span::styled(format!(" {k} "), t.chip(t.accent2)),
+            Span::styled(format!(" {d}  "), t.muted()),
+        ]
+    };
+    let mut footer = vec![Span::raw(" ")];
+    footer.extend(key("↑↓", "move"));
+    footer.extend(key("enter", "continue"));
+    footer.extend(key("esc", "close"));
+    let block = Frame_::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(t.fg(t.accent2))
+        .title(Span::styled(" ◆ resume a session ", t.bold(t.accent2)))
         .title_bottom(Line::from(footer));
     f.render_widget(Clear, area);
     f.render_widget(Paragraph::new(lines).block(block), area);
