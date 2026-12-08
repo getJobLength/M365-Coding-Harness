@@ -1,0 +1,62 @@
+//! Local tools. Every path is resolved inside the workspace root, every output
+//! is capped, and anything that writes or runs asks the approver first.
+
+mod edit;
+mod fs;
+mod git;
+mod paths;
+mod search;
+mod shell;
+mod text;
+
+use std::sync::Arc;
+
+use harness_core::ToolRegistry;
+
+pub use paths::resolve;
+pub use search::repo_map;
+
+/// All built-in tools.
+pub fn default_registry() -> ToolRegistry {
+    let mut r = ToolRegistry::new();
+    r.register(Arc::new(fs::ReadFile));
+    r.register(Arc::new(fs::ListDir));
+    r.register(Arc::new(search::Glob));
+    r.register(Arc::new(search::Grep));
+    r.register(Arc::new(edit::EditFile));
+    r.register(Arc::new(edit::WriteFile));
+    r.register(Arc::new(shell::RunShell));
+    r.register(Arc::new(git::GitStatus));
+    r.register(Arc::new(git::GitDiff));
+    r
+}
+
+/// Shared argument helpers.
+pub(crate) mod args {
+    use serde_json::Value;
+
+    pub fn str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+        args.get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("missing string argument `{key}`"))
+    }
+
+    pub fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+        args.get(key).and_then(Value::as_str)
+    }
+
+    pub fn opt_usize(args: &Value, key: &str) -> Option<usize> {
+        args.get(key).and_then(|v| {
+            v.as_u64()
+                .map(|n| n as usize)
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        })
+    }
+
+    pub fn opt_bool(args: &Value, key: &str) -> Option<bool> {
+        args.get(key).and_then(|v| {
+            v.as_bool()
+                .or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true")))
+        })
+    }
+}

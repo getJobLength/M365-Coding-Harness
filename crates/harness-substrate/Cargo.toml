@@ -1,0 +1,27 @@
+[package]
+name = "harness-substrate"
+description = "Experimental, unofficial M365 Copilot backend over the Substrate ChatHub WebSocket"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+harness-core.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+axum = "0.8"
+base64 = "0.22"
+directories = "6"
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+url = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[dev-dependencies]
+tempfile = "3"
