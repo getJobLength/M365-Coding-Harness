@@ -69,6 +69,7 @@ impl Tool for EditFile {
             tool: "edit_file".into(),
             summary: format!("edit {name}"),
             preview: Some(diff.clone()),
+            path: Some(name.clone()),
         })
         .await?;
         ctx.journal.before_write(&path);
@@ -170,6 +171,7 @@ impl Tool for WriteFile {
                 format!("create {name}")
             },
             preview: Some(preview),
+            path: Some(name.clone()),
         })
         .await?;
         if let Some(parent) = path.parent() {

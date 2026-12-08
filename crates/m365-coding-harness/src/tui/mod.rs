@@ -916,6 +916,7 @@ mod tests {
             tool: "edit_file".into(),
             summary: "edit src/a.rs".into(),
             preview: Some("--- a\n+++ b\n-x\n+y".into()),
+            path: None,
         };
         ctl.state.apply(UiEvent::Approval(req, tx));
         ctl.on_key(key(KeyCode::Char('a')));
@@ -973,6 +974,7 @@ mod tests {
                 "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-let x = 1;\n+let count = 1;"
                     .into(),
             ),
+            path: None,
         };
         ctl.state.apply(UiEvent::Approval(req, tx));
         let s = screen(&mut ctl.state, 110, 30);
@@ -1252,6 +1254,7 @@ mod shots {
                 tool: "edit_file".into(),
                 summary: "edit src/client.rs".into(),
                 preview: Some("--- a/src/client.rs\n+++ b/src/client.rs\n@@ -41,6 +41,9 @@ impl Client {\n     pub async fn send(&self, req: Request) -> Result<Response> {\n+        if self.verbose {\n+            eprintln!(\"→ {} {}\", req.method, req.url);\n+        }\n         let resp = self.http.execute(req.into()).await?;\n         Ok(resp.into())\n     }".into()),
+                path: None,
             },
             tx,
         ));

@@ -543,6 +543,7 @@ mod tests {
             tool: "run_shell".into(),
             summary: "cargo test".into(),
             preview: None,
+            path: None,
         };
         s.apply(UiEvent::Approval(req, tx));
         s.answer(Approval::No {

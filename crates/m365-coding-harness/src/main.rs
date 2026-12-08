@@ -1,6 +1,7 @@
 //! m365-coding-harness: a terminal coding agent on top of Microsoft 365 Copilot.
 
 mod config;
+mod headless;
 mod models;
 mod sessions;
 mod tui;
@@ -86,10 +87,20 @@ enum Command {
     /// Remove the stored token and pairing key.
     Logout,
     /// Run one task and exit.
+    ///
+    /// With --json or --allow, or when stdin is not a terminal, it never asks:
+    /// listed actions run, anything else is refused.
     Run {
         /// The task, e.g. "fix the failing test in parser.rs".
         #[arg(required = true, num_args = 1..)]
         prompt: Vec<String>,
+        /// Print events as JSON lines instead of text.
+        #[arg(long)]
+        json: bool,
+        /// Allow an action without asking: `run:<command prefix>` or
+        /// `edit:<path glob>`. Repeatable; added to `allow` in the config.
+        #[arg(long, value_name = "ENTRY")]
+        allow: Vec<String>,
     },
     /// Interactive session (default).
     Chat,
@@ -911,18 +922,37 @@ async fn main() -> Result<()> {
             print!("{}", toml::to_string_pretty(&app.config)?);
             Ok(())
         }
-        Command::Run { prompt } => {
-            let approver = Arc::new(TerminalApprover::new(
-                cli.yes_edits || app.config.auto_approve_edits,
-            ));
+        Command::Run {
+            prompt,
+            json,
+            allow,
+        } => {
+            let task = prompt.join(" ");
+            let headless = json || !allow.is_empty() || !std::io::stdin().is_terminal();
+            let all_edits = cli.yes_edits || app.config.auto_approve_edits;
+            let out = json.then(headless::stdout);
+            let approver: Arc<dyn harness_core::Approver> = if headless {
+                let list = harness_tools::Allowlist::parse(app.config.allow.iter().chain(&allow))
+                    .map_err(anyhow::Error::msg)?;
+                Arc::new(headless::AllowlistApprover::new(
+                    list,
+                    all_edits,
+                    out.clone(),
+                ))
+            } else {
+                Arc::new(TerminalApprover::new(all_edits))
+            };
             let resume = resume_target(&app, &root, &cli)?;
             let mut agent = build_agent(&app, &root, approver, cli.trace_frames.clone())?;
             let mut writer = session_writer(&app, &root);
             if let Some(r) = &resume {
                 apply_resume(&app, &mut agent, &mut writer, r);
             }
-            let mut printer = Printer::new();
-            let ok = run_once(&mut agent, &prompt.join(" "), &mut printer).await;
+            let printer = Printer::new();
+            let ok = match out {
+                Some(out) => run_json(&mut agent, &task, out).await,
+                None => run_once(&mut agent, &task, &mut Printer::new()).await,
+            };
             writer.save(&agent);
             eprintln!(
                 "{}",
@@ -950,6 +980,28 @@ async fn main() -> Result<()> {
             } else {
                 chat(&app, &root, cli.yes_edits, cli.trace_frames.clone(), resume).await
             }
+        }
+    }
+}
+
+async fn run_json(agent: &mut Agent, task: &str, out: headless::Out) -> bool {
+    let mut events = headless::JsonEvents::new(out);
+    let result = tokio::select! {
+        r = agent.run_task(task, &mut events) => Some(r),
+        _ = tokio::signal::ctrl_c() => None,
+    };
+    match result {
+        Some(Ok(answer)) => {
+            events.done(&answer);
+            true
+        }
+        Some(Err(e)) => {
+            events.error(&e.to_string());
+            false
+        }
+        None => {
+            events.error("cancelled");
+            false
         }
     }
 }

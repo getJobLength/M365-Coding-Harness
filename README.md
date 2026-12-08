@@ -94,6 +94,39 @@ config to turn this off. When a long session goes over the context budget, old t
 first, then the oldest steps are folded into notes that keep which files were read and changed; the
 sidebar shows how many steps were summarised.
 
+### Headless mode for scripts and CI
+
+`run` never asks when you pass `--json` or `--allow`, or when stdin is not a terminal (a pipe, a CI job).
+Actions on the allowlist go ahead; anything else is refused and Copilot is told so, instead of the run
+hanging on a prompt. The exit code is 0 when the task finished and 1 otherwise.
+
+```sh
+m365-coding-harness run --json \
+  --allow "run:cargo test" --allow "run:cargo clippy" \
+  --allow "edit:src/**" --allow "edit:tests/**" \
+  "make the failing test in tests/parser.rs pass"
+```
+
+Allow entries are `run:<command prefix>` (whole words: `run:cargo test` allows `cargo test -p core`, not
+`cargo testx`) or `edit:<path glob>` relative to the repo root. A command with `;`, `&`, `|`, `` ` ``,
+`$(`, `>` or `<` never matches a prefix, so a listed command can't be chained into another one.
+`--yes-edits` allows every edit. You can also list entries under `allow = [...]` in the config; they
+are added to `--allow` for headless runs.
+
+With `--json`, stdout carries one JSON object per line:
+
+| `type` | fields |
+|---|---|
+| `text` | `text`: Copilot's reply text, streamed, without tool-call blocks |
+| `tool_start` | `tool`, `args` |
+| `tool_end` | `tool`, `ok`, `output` (capped like any tool output) |
+| `approval` | `tool`, `summary`, `allowed` |
+| `notice` | `message` (retries, context compaction, …) |
+| `done` | `ok: true`, `answer`: the final reply |
+| `error` | `ok: false`, `message` |
+
+Once the task has started, the last line is always `done` or `error`. Setup problems (not logged in, a bad allow entry) go to stderr with exit code 1.
+
 ### The interface
 
 The full-screen UI has the conversation on the left and a sidebar with the session, a context meter,
@@ -208,6 +241,7 @@ max_input_tokens = 24000     # estimated tokens per request (system prompt + con
 max_steps = 25               # model round trips per task
 max_calls_per_reply = 6
 auto_approve_edits = false
+allow = ["run:cargo test", "edit:src/**"]   # headless `run` only, see "Headless mode"
 shell_timeout_secs = 120
 listener_port = 51828
 
