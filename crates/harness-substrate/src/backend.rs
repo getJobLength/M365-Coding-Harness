@@ -107,17 +107,14 @@ impl SubstrateBackend {
         self
     }
 
-    fn invocation(&self, text: &str) -> Value {
+    fn invocation(&self, text: &str, conversation_id: &str) -> Value {
         let request_id = uuid::Uuid::new_v4().to_string();
         if let Some(template) = self.template.read().unwrap().clone() {
             let mut map = template;
             map.insert("isStartOfSession".into(), json!(true));
             map.insert("requestId".into(), json!(request_id));
             map.insert("traceId".into(), json!(request_id.replace('-', "")));
-            map.insert(
-                "conversationId".into(),
-                json!(uuid::Uuid::new_v4().to_string()),
-            );
+            map.insert("conversationId".into(), json!(conversation_id));
             let mut message = match map.remove("message") {
                 Some(Value::Object(m)) => m,
                 _ => Map::new(),
@@ -149,7 +146,7 @@ impl SubstrateBackend {
             "isStartOfSession": true,
             "requestId": request_id,
             "traceId": request_id.replace('-', ""),
-            "conversationId": uuid::Uuid::new_v4().to_string(),
+            "conversationId": conversation_id,
             "message": {
                 "author": "user",
                 "inputMethod": "Keyboard",
@@ -331,8 +328,11 @@ impl ChatBackend for SubstrateBackend {
             ));
         }
 
+        // Each turn is a new conversation; the URL and the invocation must
+        // name the same one.
+        let conversation_id = uuid::Uuid::new_v4().to_string();
         let url = creds
-            .connection_url()
+            .connection_url(&conversation_id)
             .map_err(|e| BackendError::Protocol(e.to_string()))?;
         let mut ws_request = url
             .as_str()
@@ -356,7 +356,8 @@ impl ChatBackend for SubstrateBackend {
         ws.send(send(signalr::handshake()))
             .await
             .map_err(|e| BackendError::Transport(e.to_string()))?;
-        let invocation = signalr::frame(&self.invocation(&flatten_request(request)));
+        let invocation =
+            signalr::frame(&self.invocation(&flatten_request(request), &conversation_id));
         self.trace(">>", invocation.trim_end_matches(signalr::RS))
             .await;
         ws.send(send(invocation))
@@ -611,7 +612,7 @@ mod tests {
             .await
             .with_template(template)
             .with_model_patch(patch);
-        let inv = backend.invocation("hello");
+        let inv = backend.invocation("hello", "conv-1");
         let a = &inv["arguments"][0];
         assert_eq!(a["scenario"], "OfficeWebIncludedCopilot");
         assert_eq!(a["optionsSets"], json!(["enterprise_flux"]));
@@ -620,7 +621,7 @@ mod tests {
         assert_eq!(a["message"]["locale"], "nl-nl");
         assert_eq!(a["message"]["author"], "user");
         assert_eq!(a["isStartOfSession"], true);
-        assert!(a["conversationId"].as_str().unwrap().len() == 36);
+        assert_eq!(a["conversationId"], "conv-1");
     }
 
     #[tokio::test]

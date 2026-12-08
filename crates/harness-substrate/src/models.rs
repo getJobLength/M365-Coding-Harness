@@ -63,8 +63,14 @@ pub fn sanitize(captured: &Value) -> Option<Map<String, Value>> {
 /// (DevTools may show it as a visible char). Find the chat invocation.
 fn find_invocation(captured: &Value) -> Option<Value> {
     let text = captured.as_str()?;
+    // Frames end in a record separator, which copying often drops, so also
+    // read frames that follow each other directly (`{...}{...}`).
     text.split(['\u{1e}', '\u{241e}'])
-        .filter_map(|r| serde_json::from_str::<Value>(r.trim()).ok())
+        .flat_map(|r| {
+            serde_json::Deserializer::from_str(r.trim())
+                .into_iter::<Value>()
+                .map_while(Result::ok)
+        })
         .find(|v| v.get("type").and_then(Value::as_i64) == Some(4) && v.get("arguments").is_some())
 }
 
@@ -369,6 +375,13 @@ mod tests {
             "user-oid"
         );
         assert!(parse_pasted("not json").is_none());
+    }
+
+    #[test]
+    fn finds_invocation_in_frames_without_separators() {
+        let text = r#"{"arguments":[{"source":"officeweb","message":{"text":"hi"}}],"invocationId":"0","target":"chat","type":4}{"arguments":[{}],"target":"Metrics","type":1}"#;
+        let v = parse_pasted(text).unwrap();
+        assert_eq!(sanitize(&v).unwrap()["source"], "officeweb");
     }
 
     #[test]

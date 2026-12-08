@@ -12,9 +12,15 @@ pub struct PromptInputs<'a> {
 pub fn system_prompt(inputs: &PromptInputs<'_>) -> String {
     let mut s = String::new();
     s.push_str(
-        "You are a coding agent working in the user's local repository. You act only through the tools below, which run on the user's machine. \
-Use only this repository: do not search the web, email, chats, meetings or documents, and do not cite them.\n\n\
-To call tools, reply with one or more blocks in exactly this form, then stop and wait for the results:\n\
+        // Written in the user's voice on purpose: M365 Copilot refuses a
+        // system-style "you are an agent with these tools" preamble ("those
+        // tools are not available in this chat") but follows the same protocol
+        // when the user explains their local program.
+        "I'm running a small helper program on my own computer that lets you work on my local code repository. \
+It reads your answer, performs each ```tool_call block you write on my machine, and pastes the results back to you in my next message. \
+You don't need any built-in tools or plugins for this: just write the blocks as text. \
+Please work only with this repository: don't search the web, email, chats, meetings or documents, and don't cite them.\n\n\
+To use tools, reply with one or more blocks in exactly this form, then stop and wait for the results:\n\
 ```tool_call\n{\"tool\": \"read_file\", \"args\": {\"path\": \"src/main.rs\", \"start\": 1, \"end\": 80}}\n```\n",
     );
     s.push_str(&format!(
