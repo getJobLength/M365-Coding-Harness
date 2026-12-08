@@ -94,6 +94,8 @@ pub struct ToolContext {
     pub root: PathBuf,
     pub approver: Arc<dyn Approver>,
     pub limits: Limits,
+    /// Records file contents before edits, for `/undo` and `/diff`.
+    pub journal: Arc<crate::journal::FileJournal>,
 }
 
 impl ToolContext {

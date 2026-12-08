@@ -125,6 +125,7 @@ fn ctx(approver: Arc<Recorder>) -> ToolContext {
         root: std::env::temp_dir(),
         approver,
         limits: Limits::default(),
+        journal: Default::default(),
     }
 }
 

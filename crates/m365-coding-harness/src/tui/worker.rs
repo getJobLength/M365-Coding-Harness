@@ -37,6 +37,10 @@ pub enum UiEvent {
         output: String,
         ok: bool,
     },
+    /// The session's changes as one diff (empty: none).
+    Diff(String),
+    /// Files put back by /undo.
+    Undone(Vec<String>),
     /// A chat request copied by the userscript (for learning a model).
     Captured(serde_json::Value),
 }
@@ -45,6 +49,8 @@ pub enum UiEvent {
 pub enum WorkerCmd {
     Run(String),
     Reset,
+    Undo,
+    Diff,
     /// Continue a saved session.
     Resume(Box<(SessionInfo, SavedSession)>),
 }
@@ -73,6 +79,49 @@ impl AgentEvents for ChannelEvents {
     fn on_notice(&mut self, message: &str) {
         let _ = self.0.send(UiEvent::Notice(message.to_string()));
     }
+}
+
+/// What /undo did, in one line.
+pub fn undo_message(r: &harness_core::UndoReport, root: &std::path::Path) -> String {
+    let name = |p: &std::path::PathBuf| {
+        p.strip_prefix(root)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    let mut msg = if r.restored.is_empty() {
+        "undo: nothing restored".to_string()
+    } else {
+        format!(
+            "undid \"{}\": restored {}",
+            harness_core::context::shorten(&r.label, 50),
+            r.restored.iter().map(name).collect::<Vec<_>>().join(", ")
+        )
+    };
+    if !r.skipped.is_empty() {
+        msg.push_str(&format!(
+            "; left {} as is (changed since Copilot wrote it)",
+            r.skipped.iter().map(name).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    msg.push_str(". Changes made by shell commands are not undone.");
+    msg
+}
+
+/// Files that still differ from the start of the session.
+fn files_now_changed(agent: &Agent) -> Vec<String> {
+    let root = agent.root();
+    agent
+        .journal()
+        .session_changes()
+        .into_iter()
+        .map(|(p, _)| {
+            p.strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect()
 }
 
 /// Approver that asks the UI and waits for its answer.
@@ -147,6 +196,22 @@ pub fn spawn(
                     });
                     let _ = tx.send(UiEvent::TaskDone(result));
                 }
+                WorkerCmd::Undo => {
+                    let msg = match agent.undo_last() {
+                        None => {
+                            "nothing to undo: Copilot has not changed any files yet".to_string()
+                        }
+                        Some(r) => undo_message(&r, agent.root()),
+                    };
+                    let _ = tx.send(UiEvent::Notice(msg));
+                    let _ = tx.send(UiEvent::Undone(files_now_changed(&agent)));
+                }
+                WorkerCmd::Diff => {
+                    let _ = tx.send(UiEvent::Diff(harness_tools::session_diff(
+                        agent.journal(),
+                        agent.root(),
+                    )));
+                }
                 WorkerCmd::Reset => {
                     agent.reset();
                     writer.start_new();
@@ -208,6 +273,7 @@ mod tests {
                 root: std::env::temp_dir(),
                 approver,
                 limits: Limits::default(),
+                journal: Default::default(),
             },
             "sys".into(),
             AgentConfig::default(),
