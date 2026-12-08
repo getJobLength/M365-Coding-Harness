@@ -361,6 +361,12 @@ fn draw_sidebar(f: &mut Frame, area: Rect, s: &AppState) {
         clip(&s.session.workdir, w),
         t.faint(),
     )));
+    if let Some(r) = &s.session.rules {
+        lines.push(Line::from(Span::styled(
+            clip(&format!("rules: {r}"), w),
+            t.faint(),
+        )));
+    }
     lines.push(Line::default());
 
     let (used, max) = s.tokens;

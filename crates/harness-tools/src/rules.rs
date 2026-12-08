@@ -94,7 +94,10 @@ mod tests {
         assert!(project_rules(root, 100).is_none());
         std::fs::create_dir_all(root.join(".github")).unwrap();
         std::fs::write(root.join(".github/copilot-instructions.md"), "gh rules").unwrap();
-        assert_eq!(project_rules(root, 100).unwrap().source, ".github/copilot-instructions.md");
+        assert_eq!(
+            project_rules(root, 100).unwrap().source,
+            ".github/copilot-instructions.md"
+        );
         std::fs::write(root.join("CLAUDE.md"), "claude rules").unwrap();
         assert_eq!(project_rules(root, 100).unwrap().source, "CLAUDE.md");
         std::fs::write(root.join("AGENTS.md"), "x".repeat(50)).unwrap();
@@ -115,7 +118,10 @@ mod tests {
         let sources: Vec<&str> = r.iter().map(|r| r.source.as_str()).collect();
         assert_eq!(sources, ["web/AGENTS.md", "web/src/CLAUDE.md"]);
         assert_eq!(folder_rules(root, "web", 100).len(), 1);
-        assert!(folder_rules(root, "main.rs", 100).is_empty(), "root rules are not repeated");
+        assert!(
+            folder_rules(root, "main.rs", 100).is_empty(),
+            "root rules are not repeated"
+        );
         assert!(folder_rules(root, "../web/x", 100).is_empty());
     }
 }

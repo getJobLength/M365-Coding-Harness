@@ -533,6 +533,7 @@ pub fn session_for(root: &Path) -> Session {
         repo,
         branch: git_branch(root),
         workdir,
+        rules: harness_tools::project_rules(root, 1).map(|r| r.source),
     }
 }
 
@@ -737,6 +738,7 @@ mod tests {
                 repo: "demo-app".into(),
                 branch: Some("main".into()),
                 workdir: "~/code/demo-app".into(),
+                rules: Some("AGENTS.md".into()),
             },
         );
         let ctl = Controller {
@@ -816,6 +818,7 @@ mod tests {
         let s = screen(&mut ctl.state, 110, 30);
         assert!(s.contains("Copilot-powered coding"), "{s}");
         assert!(s.contains("SESSION") && s.contains("demo-app"));
+        assert!(s.contains("rules: AGENTS.md"), "{s}");
 
         ctl.state.push(Block::User("add a --verbose flag".into()));
         ctl.state.busy_since = Some(Instant::now());
@@ -1110,6 +1113,7 @@ mod tests_support {
                 repo: "demo-app".into(),
                 branch: Some("main".into()),
                 workdir: "~/code/demo-app".into(),
+                rules: Some("AGENTS.md".into()),
             },
         );
         let ctl = Controller {
