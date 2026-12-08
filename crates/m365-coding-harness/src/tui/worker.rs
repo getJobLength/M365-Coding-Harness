@@ -1,7 +1,6 @@
 //! Runs the agent off the UI thread and bridges its events and approvals
 //! into channel messages.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -11,6 +10,8 @@ use harness_core::{
     Agent, AgentEvents, Approval, ApprovalKind, ApprovalRequest, Approver, ToolCall,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
+
+use crate::sessions::{SavedSession, SessionInfo, SessionWriter};
 
 #[derive(Debug)]
 pub enum UiEvent {
@@ -28,6 +29,8 @@ pub enum UiEvent {
     Tokens {
         used: usize,
         max: usize,
+        /// Older steps folded into notes.
+        summarized: usize,
     },
     ShellDone {
         command: String,
@@ -48,6 +51,8 @@ pub enum WorkerCmd {
     Reset,
     Undo,
     Diff,
+    /// Continue a saved session.
+    Resume(Box<(SessionInfo, SavedSession)>),
 }
 
 pub type UiTx = mpsc::UnboundedSender<UiEvent>;
@@ -158,12 +163,13 @@ pub fn spawn(
     tx: UiTx,
     mut commands: mpsc::UnboundedReceiver<WorkerCmd>,
     cancel: Arc<Notify>,
-    session_file: PathBuf,
+    mut writer: SessionWriter,
 ) {
     tokio::spawn(async move {
         let _ = tx.send(UiEvent::Tokens {
             used: agent.estimated_tokens(),
             max: agent.max_input_tokens(),
+            summarized: agent.summarized(),
         });
         while let Some(cmd) = commands.recv().await {
             match cmd {
@@ -182,10 +188,11 @@ pub fn spawn(
                         },
                         _ = cancel.notified() => Err("interrupted".to_string()),
                     };
-                    crate::save_session(&session_file, &agent);
+                    writer.save(&agent);
                     let _ = tx.send(UiEvent::Tokens {
                         used: agent.estimated_tokens(),
                         max: agent.max_input_tokens(),
+                        summarized: agent.summarized(),
                     });
                     let _ = tx.send(UiEvent::TaskDone(result));
                 }
@@ -207,9 +214,21 @@ pub fn spawn(
                 }
                 WorkerCmd::Reset => {
                     agent.reset();
+                    writer.start_new();
                     let _ = tx.send(UiEvent::Tokens {
                         used: agent.estimated_tokens(),
                         max: agent.max_input_tokens(),
+                        summarized: agent.summarized(),
+                    });
+                }
+                WorkerCmd::Resume(r) => {
+                    let (info, saved) = *r;
+                    agent.restore(saved.transcript);
+                    writer.continue_from(&info, saved.created);
+                    let _ = tx.send(UiEvent::Tokens {
+                        used: agent.estimated_tokens(),
+                        max: agent.max_input_tokens(),
+                        summarized: agent.summarized(),
                     });
                 }
             }
@@ -259,8 +278,13 @@ mod tests {
             "sys".into(),
             AgentConfig::default(),
         );
-        let file = std::env::temp_dir().join(format!("m365-w-{}.jsonl", uuid::Uuid::new_v4()));
-        spawn(agent, tx, cmd_rx, Arc::new(Notify::new()), file);
+        let dir = std::env::temp_dir().join(format!("m365-w-{}", uuid::Uuid::new_v4()));
+        let writer = SessionWriter::new(
+            dir,
+            std::env::temp_dir(),
+            super::super::tests_support::test_models(),
+        );
+        spawn(agent, tx, cmd_rx, Arc::new(Notify::new()), writer);
         cmd_tx.send(WorkerCmd::Run("hi".into())).unwrap();
         loop {
             if let UiEvent::TaskDone(r) = rx.recv().await.unwrap() {

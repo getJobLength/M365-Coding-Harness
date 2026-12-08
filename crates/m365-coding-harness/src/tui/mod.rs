@@ -28,7 +28,7 @@ use harness_substrate::Credentials;
 use tokio::sync::{Notify, mpsc};
 
 use crate::models::ModelControl;
-pub use state::{AppState, Block, ModelPicker, ModelRow, Session};
+pub use state::{AppState, Block, ModelPicker, ModelRow, Session, SessionPicker};
 pub use worker::{ChannelApprover, UiEvent, UiTx, WorkerCmd, undo_message};
 
 pub struct Channels {
@@ -44,7 +44,10 @@ pub fn channels() -> Channels {
 pub struct TuiOptions {
     pub theme: theme::Theme,
     pub session: Session,
-    pub session_file: PathBuf,
+    pub writer: crate::sessions::SessionWriter,
+    /// A session continued with `--continue` or `--resume`, already in the agent.
+    pub resumed: Option<crate::sessions::SavedSession>,
+    pub sessions_dir: PathBuf,
     pub auto_edits: Arc<AtomicBool>,
     pub creds: Arc<RwLock<Option<Credentials>>>,
     pub root: PathBuf,
@@ -60,6 +63,7 @@ pub struct Controller {
     auto_edits: Arc<AtomicBool>,
     root: PathBuf,
     models: ModelControl,
+    sessions_dir: PathBuf,
 }
 
 impl Controller {
@@ -191,6 +195,92 @@ impl Controller {
         }
     }
 
+    fn open_session_picker(&mut self) {
+        let rows: Vec<_> = crate::sessions::list(&self.sessions_dir, Some(&self.root))
+            .into_iter()
+            .take(50)
+            .collect();
+        if rows.is_empty() {
+            self.state.push(Block::Notice(
+                "no saved sessions for this repository yet".into(),
+            ));
+            return;
+        }
+        self.state.session_picker = Some(SessionPicker { rows, index: 0 });
+    }
+
+    fn resume_command(&mut self, arg: &str) {
+        if arg.is_empty() {
+            self.open_session_picker();
+            return;
+        }
+        match crate::sessions::find(&self.sessions_dir, &self.root, arg) {
+            Ok(info) => self.resume(info),
+            Err(e) => self.state.push(Block::Error(e.to_string())),
+        }
+    }
+
+    /// Load a saved session into the worker and show it.
+    fn resume(&mut self, info: crate::sessions::SessionInfo) {
+        if self.state.busy() {
+            self.state.push(Block::Error(
+                "Copilot is still working; stop it (esc) before switching sessions".into(),
+            ));
+            return;
+        }
+        let saved = match crate::sessions::load(&info.path) {
+            Ok(s) => s,
+            Err(e) => {
+                self.state.push(Block::Error(e.to_string()));
+                return;
+            }
+        };
+        self.state.blocks.clear();
+        self.state.files_touched.clear();
+        self.show_resumed(&saved);
+        if let Some(m) = saved.model.clone()
+            && m != self.state.model
+            && self.models.find(&m).is_some()
+        {
+            self.use_model(&m);
+        }
+        let _ = self.cmd_tx.send(WorkerCmd::Resume(Box::new((info, saved))));
+    }
+
+    /// Replay a saved conversation as blocks.
+    fn show_resumed(&mut self, saved: &crate::sessions::SavedSession) {
+        self.state.replay(&saved.transcript);
+        self.state.push(Block::Notice(format!(
+            "continuing \"{}\" · {} turns · {}",
+            saved.title,
+            saved.turns(),
+            crate::sessions::ago(saved.updated)
+        )));
+        self.state.scroll_from_bottom = 0;
+    }
+
+    fn on_session_picker_key(&mut self, key: KeyEvent) {
+        let Some(p) = self.state.session_picker.as_mut() else {
+            return;
+        };
+        match key.code {
+            KeyCode::Up => p.index = p.index.saturating_sub(1),
+            KeyCode::Down => p.index = (p.index + 1).min(p.rows.len().saturating_sub(1)),
+            KeyCode::Enter => {
+                let row = p.rows.get(p.index).cloned();
+                self.state.session_picker = None;
+                if let Some(r) = row {
+                    self.resume(r);
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('q') => self.state.session_picker = None,
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.state.session_picker = None
+            }
+            _ => {}
+        }
+    }
+
     fn on_picker_key(&mut self, key: KeyEvent) {
         let Some(p) = self.state.model_picker.as_mut() else {
             return;
@@ -289,6 +379,7 @@ impl Controller {
                 s.push(Block::Notice(msg));
             }
             "models" => self.models_command(arg),
+            "resume" | "sessions" => self.resume_command(arg),
             "model" if arg.is_empty() => self.open_model_picker(),
             "model" => self.use_model(arg),
             "sidebar" => s.sidebar = !s.sidebar,
@@ -342,6 +433,7 @@ impl Controller {
             && key.modifiers.is_empty()
             && self.state.approval.is_none()
             && self.state.model_picker.is_none()
+            && self.state.session_picker.is_none()
             && self.state.popup_matches().is_empty()
     }
 
@@ -359,6 +451,10 @@ impl Controller {
         }
         if self.state.model_picker.is_some() {
             self.on_picker_key(key);
+            return;
+        }
+        if self.state.session_picker.is_some() {
+            self.on_session_picker_key(key);
             return;
         }
 
@@ -555,7 +651,7 @@ pub async fn run(agent: Agent, chans: Channels, opts: TuiOptions) -> Result<()> 
         chans.ui_tx.clone(),
         cmd_rx,
         cancel.clone(),
-        opts.session_file.clone(),
+        opts.writer,
     );
     let mut ui_rx = chans.ui_rx;
 
@@ -569,7 +665,11 @@ pub async fn run(agent: Agent, chans: Channels, opts: TuiOptions) -> Result<()> 
         auto_edits: opts.auto_edits,
         root: opts.root,
         models: opts.models,
+        sessions_dir: opts.sessions_dir,
     };
+    if let Some(saved) = &opts.resumed {
+        ctl.show_resumed(saved);
+    }
 
     let mut terminal = ratatui::init();
     install_panic_hook();
@@ -757,6 +857,7 @@ mod tests {
             auto_edits: Arc::new(AtomicBool::new(false)),
             root: std::env::temp_dir(),
             models: super::tests_support::test_models(),
+            sessions_dir: std::env::temp_dir(),
         };
         (ctl, cmd_rx)
     }
@@ -891,6 +992,91 @@ mod tests {
             }]}),
         ));
         assert!(ctl.state.learning.is_none());
+    }
+
+    #[tokio::test]
+    async fn resume_picks_a_session_and_replays_it() {
+        let (mut ctl, mut rx) = controller();
+        let dir = tempfile::tempdir().unwrap();
+        ctl.sessions_dir = dir.path().to_path_buf();
+        ctl.root = dir.path().to_path_buf();
+
+        type_text(&mut ctl, "/resume");
+        ctl.on_key(key(KeyCode::Enter));
+        assert!(ctl.state.session_picker.is_none());
+        assert!(
+            matches!(ctl.state.blocks.last(), Some(Block::Notice(n)) if n.contains("no saved"))
+        );
+
+        // Save a session the way the worker does.
+        let models = ctl.models.clone();
+        let mut agent = Agent::new(
+            Arc::new(NoBackend),
+            harness_tools::default_registry(),
+            harness_core::ToolContext {
+                root: dir.path().to_path_buf(),
+                approver: Arc::new(ChannelApprover::new(ctl.ui_tx.clone(), false)),
+                limits: harness_core::Limits::default(),
+                journal: Default::default(),
+            },
+            "sys".into(),
+            harness_core::AgentConfig::default(),
+        );
+        let mut t = harness_core::Transcript::default();
+        t.next_step();
+        t.push(harness_core::EntryRole::User, "fix the parser", None);
+        t.push(
+            harness_core::EntryRole::Assistant,
+            "Looking.\n```tool_call\n{\"tool\": \"edit_file\", \"args\": {\"path\": \"src/p.rs\"}}\n```",
+            None,
+        );
+        agent.restore(t);
+        crate::sessions::SessionWriter::new(
+            dir.path().to_path_buf(),
+            dir.path().to_path_buf(),
+            models,
+        )
+        .save(&agent);
+
+        type_text(&mut ctl, "/resume");
+        ctl.on_key(key(KeyCode::Enter));
+        assert_eq!(ctl.state.session_picker.as_ref().unwrap().rows.len(), 1);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| render::draw(f, &mut ctl.state)).unwrap();
+        let screen: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("resume a session") && screen.contains("fix the parser"));
+        ctl.on_key(key(KeyCode::Enter));
+        assert!(ctl.state.session_picker.is_none());
+        assert!(matches!(&ctl.state.blocks[0], Block::User(u) if u == "fix the parser"));
+        assert!(
+            matches!(&ctl.state.blocks[1], Block::Assistant { text, .. } if text == "Looking.")
+        );
+        assert!(matches!(&ctl.state.blocks[2], Block::Tool { name, .. } if name == "edit_file"));
+        assert!(ctl.state.files_touched.contains("src/p.rs"));
+        let cmd = rx.try_recv().unwrap();
+        assert!(matches!(cmd, WorkerCmd::Resume(r) if r.1.title == "fix the parser"));
+    }
+
+    struct NoBackend;
+
+    #[async_trait::async_trait]
+    impl harness_core::ChatBackend for NoBackend {
+        fn name(&self) -> &str {
+            "none"
+        }
+        async fn complete(
+            &self,
+            _request: &harness_core::ChatRequest,
+            _on_delta: harness_core::backend::DeltaSink<'_>,
+        ) -> Result<String, harness_core::BackendError> {
+            Ok(String::new())
+        }
     }
 
     #[tokio::test]
@@ -1130,6 +1316,7 @@ mod tests_support {
             auto_edits: Arc::new(AtomicBool::new(false)),
             root: std::env::temp_dir(),
             models: test_models(),
+            sessions_dir: std::env::temp_dir(),
         };
         (ctl, cmd_rx)
     }
