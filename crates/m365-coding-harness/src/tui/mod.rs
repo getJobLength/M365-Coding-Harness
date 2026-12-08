@@ -7,6 +7,7 @@ mod state;
 pub mod theme;
 mod worker;
 
+use std::collections::VecDeque;
 use std::io::stdout;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -303,9 +304,7 @@ impl Controller {
         let tx = self.ui_tx.clone();
         let root = self.root.clone();
         tokio::spawn(async move {
-            let out = tokio::process::Command::new("sh")
-                .arg("-c")
-                .arg(&command)
+            let out = harness_tools::shell_command(&command)
                 .current_dir(&root)
                 .stdin(Stdio::null())
                 .output()
@@ -324,6 +323,16 @@ impl Controller {
                 ok,
             });
         });
+    }
+
+    /// A plain Enter that would send the composer's text.
+    fn is_composer_enter(&self, key: &KeyEvent) -> bool {
+        key.kind == KeyEventKind::Press
+            && key.code == KeyCode::Enter
+            && key.modifiers.is_empty()
+            && self.state.approval.is_none()
+            && self.state.model_picker.is_none()
+            && self.state.popup_matches().is_empty()
     }
 
     pub fn on_key(&mut self, key: KeyEvent) {
@@ -513,7 +522,9 @@ pub fn session_for(root: &Path) -> Session {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "repo".into());
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_default();
     let mut workdir = root.display().to_string();
     if !home.is_empty() && workdir.starts_with(&home) {
         workdir = format!("~{}", &workdir[home.len()..]);
@@ -563,6 +574,7 @@ pub async fn run(agent: Agent, chans: Channels, opts: TuiOptions) -> Result<()> 
     }
 
     let mut events = EventStream::new();
+    let mut pending: VecDeque<Event> = VecDeque::new();
     let mut tick = tokio::time::interval(Duration::from_millis(90));
     let mut dirty = true;
     let result: Result<()> = async {
@@ -576,27 +588,20 @@ pub async fn run(agent: Agent, chans: Channels, opts: TuiOptions) -> Result<()> 
                 terminal.draw(|f| render::draw(f, &mut ctl.state))?;
                 dirty = false;
             }
+            if let Some(ev) = pending.pop_front() {
+                dirty |= handle_terminal_event(&mut ctl, ev, &mut events, &mut pending);
+                if ctl.state.should_quit {
+                    break;
+                }
+                continue;
+            }
             tokio::select! {
                 ev = events.next() => {
                     match ev {
-                        Some(Ok(Event::Key(k))) => ctl.on_key(k),
-                        Some(Ok(Event::Paste(p))) => {
-                            if let Some(a) = ctl.state.approval.as_mut().and_then(|a| a.reason.as_mut()) {
-                                a.push_str(&p);
-                            } else {
-                                ctl.state.composer.insert_str(&p);
-                            }
-                        }
-                        Some(Ok(Event::Mouse(m))) => match m.kind {
-                            MouseEventKind::ScrollUp => ctl.scroll(3),
-                            MouseEventKind::ScrollDown => ctl.scroll(-3),
-                            _ => continue,
-                        },
-                        Some(Ok(_)) => {}
+                        Some(Ok(ev)) => dirty |= handle_terminal_event(&mut ctl, ev, &mut events, &mut pending),
                         Some(Err(e)) => return Err(e.into()),
                         None => break,
                     }
-                    dirty = true;
                 }
                 Some(ev) = ui_rx.recv() => {
                     ctl.on_event(ev);
@@ -625,6 +630,54 @@ pub async fn run(agent: Agent, chans: Channels, opts: TuiOptions) -> Result<()> 
     ratatui::restore();
     let _ = std::panic::take_hook();
     result
+}
+
+/// Apply one terminal event; returns whether the screen needs a redraw.
+fn handle_terminal_event(
+    ctl: &mut Controller,
+    ev: Event,
+    events: &mut EventStream,
+    pending: &mut VecDeque<Event>,
+) -> bool {
+    match ev {
+        Event::Key(k) if ctl.is_composer_enter(&k) && pasted_enter(events, pending) => {
+            ctl.state.composer.insert_char('\n')
+        }
+        Event::Key(k) => ctl.on_key(k),
+        Event::Paste(p) => {
+            if let Some(a) = ctl.state.approval.as_mut().and_then(|a| a.reason.as_mut()) {
+                a.push_str(&p);
+            } else {
+                ctl.state.composer.insert_str(&p);
+            }
+        }
+        Event::Mouse(m) => match m.kind {
+            MouseEventKind::ScrollUp => ctl.scroll(3),
+            MouseEventKind::ScrollDown => ctl.scroll(-3),
+            _ => return false,
+        },
+        _ => {}
+    }
+    true
+}
+
+/// Windows consoles have no bracketed paste: a paste arrives as keystrokes.
+/// An Enter with more keys already queued behind it is a pasted newline, not
+/// "send". Typing is never that fast, so a typed Enter still sends.
+#[cfg(windows)]
+fn pasted_enter(events: &mut EventStream, pending: &mut VecDeque<Event>) -> bool {
+    use futures_util::FutureExt;
+    while let Some(Some(Ok(ev))) = events.next().now_or_never() {
+        pending.push_back(ev);
+    }
+    pending
+        .iter()
+        .any(|e| matches!(e, Event::Key(k) if k.kind != KeyEventKind::Release))
+}
+
+#[cfg(not(windows))]
+fn pasted_enter(_: &mut EventStream, _: &mut VecDeque<Event>) -> bool {
+    false
 }
 
 static PANIC_MESSAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);

@@ -106,8 +106,11 @@ impl Credentials {
         }
     }
 
-    /// The URL to connect to, with the current token and fresh per-connection ids.
-    pub fn connection_url(&self) -> Result<Url, CredError> {
+    /// The URL to connect to, with the current token and fresh per-connection
+    /// ids. A captured URL's `ConversationId` becomes `conversation_id`, which
+    /// must equal the invocation's `conversationId` or the hub answers
+    /// `InvalidRequest`.
+    pub fn connection_url(&self, conversation_id: &str) -> Result<Url, CredError> {
         let mut url = Url::parse(&self.endpoint)?;
         let pairs: Vec<(String, String)> = url
             .query_pairs()
@@ -115,7 +118,9 @@ impl Credentials {
                 // Session and request ids in a captured URL belong to the
                 // browser's connection; use fresh ones.
                 let lower = k.to_ascii_lowercase();
-                let v = if lower.contains("sessionid") || lower.contains("clientrequestid") {
+                let v = if lower == "conversationid" {
+                    conversation_id.to_string()
+                } else if lower.contains("sessionid") || lower.contains("clientrequestid") {
                     uuid::Uuid::new_v4().to_string()
                 } else {
                     v.into_owned()
@@ -151,14 +156,15 @@ mod tests {
     fn parses_captured_url() {
         let token = fake_token("o1", "t1", now_secs() + 3600);
         let input = format!(
-            "wss://substrate.office.com/m365Copilot/Chathub/o1@t1?clientRequestId=abc&X-SessionId=s1&access_token={token}&source=%22officeweb%22"
+            "wss://substrate.office.com/m365Copilot/Chathub/o1@t1?clientRequestId=abc&X-SessionId=s1&ConversationId=old&access_token={token}&source=%22officeweb%22"
         );
         let c = Credentials::from_input(&input).unwrap();
         assert!(!c.endpoint.contains("access_token"));
         assert!(c.endpoint.contains("source="));
         assert_eq!(c.oid.as_deref(), Some("o1"));
         assert!(!c.is_expired());
-        let url = c.connection_url().unwrap().to_string();
+        let url = c.connection_url("conv-1").unwrap().to_string();
+        assert!(url.contains("ConversationId=conv-1"), "{url}");
         assert!(url.contains(&format!("access_token={token}")));
         assert!(
             !url.contains("clientRequestId=abc"),

@@ -64,7 +64,7 @@ enum Command {
         /// Wait for the browser userscript to send the token to 127.0.0.1.
         #[arg(long)]
         listen: bool,
-        /// Read the chathub URL from the clipboard (macOS `pbpaste`).
+        /// Read the chathub URL from the clipboard (`pbpaste` on macOS, `Get-Clipboard` on Windows).
         #[arg(long, conflicts_with = "listen")]
         clipboard: bool,
     },
@@ -84,7 +84,7 @@ enum Command {
     Config,
     /// Copy the Copilot web app's request format from a pasted WebSocket frame.
     Capture {
-        /// Read the frame from the clipboard (macOS `pbpaste`).
+        /// Read the frame from the clipboard (`pbpaste` on macOS, `Get-Clipboard` on Windows).
         #[arg(long)]
         clipboard: bool,
     },
@@ -537,10 +537,33 @@ async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn read_clipboard() -> Result<String> {
     let out = std::process::Command::new("pbpaste")
         .output()
         .context("cannot run pbpaste to read the clipboard")?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(windows)]
+fn read_clipboard() -> Result<String> {
+    // Force UTF-8 so non-ASCII text in a pasted frame survives.
+    let out = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+        ])
+        .output()
+        .context("cannot run PowerShell Get-Clipboard to read the clipboard")?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "Get-Clipboard failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -666,9 +689,8 @@ async fn main() -> Result<()> {
     let root = match &cli.cwd {
         Some(p) => p.clone(),
         None => std::env::current_dir()?,
-    }
-    .canonicalize()
-    .context("cannot open the working directory")?;
+    };
+    let root = harness_tools::canonicalize(&root).context("cannot open the working directory")?;
 
     let command = cli.command.take().unwrap_or(Command::Chat);
     if !matches!(command, Command::Models { .. }) {

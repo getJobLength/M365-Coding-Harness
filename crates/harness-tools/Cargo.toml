@@ -15,5 +15,8 @@ ignore = "0.4"
 regex = "1"
 similar = "3"
 
+[target.'cfg(windows)'.dependencies]
+base64 = "0.22"
+
 [dev-dependencies]
 tempfile = "3"

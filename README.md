@@ -1,7 +1,7 @@
 # M365-Coding-Harness
 
 A fast terminal coding agent, written in Rust, that uses your **Microsoft 365 Copilot** licence as its model.
-It reads, searches and edits your repository and runs commands on your Mac, while Copilot does the thinking.
+It reads, searches and edits your repository and runs commands on your Mac or Windows PC, while Copilot does the thinking.
 
 ![The harness at work](docs/screenshots/2-working.png)
 
@@ -17,7 +17,7 @@ short-lived session token from **your own** signed-in browser, like the
   Your data stays in your tenant, as in the browser, but it is your call and your account.
 - **Human in the loop.** Every file write and every shell command asks first (edits can be auto-approved
   per session; shell commands never are). There is no unattended mode by design.
-- **Tokens** last about 60 to 75 minutes. They are stored in an owner-only file (`~/Library/Application Support/m365-coding-harness/secrets`, mode 0600) and never logged. Set `use_keychain = true` to use the macOS Keychain instead; macOS then asks for your Keychain password after every reinstall.
+- **Tokens** last about 60 to 75 minutes. They are stored in an owner-only file (macOS: `~/Library/Application Support/m365-coding-harness/secrets`, mode 0600; Windows: `%APPDATA%\m365-coding-harness\data\secrets`) and never logged. Set `use_keychain = true` to use the macOS Keychain instead; macOS then asks for your Keychain password after every reinstall.
 
 The wire format in `crates/harness-substrate` follows public reverse-engineering of the Copilot chat hub and
 is **not yet verified against a real tenant**. See [First run: verify the protocol](#first-run-verify-the-protocol).
@@ -33,6 +33,20 @@ cargo install --path crates/m365-coding-harness
 
 Optional shorter name: `alias m365=m365-coding-harness` in your `~/.zshrc`.
 
+## Install (Windows)
+
+You need the Visual Studio Build Tools with **Desktop development with C++** and Rust from
+[rustup.rs](https://rustup.rs) (`rustup-init.exe`, default MSVC toolchain). Then, in PowerShell:
+
+```powershell
+git clone https://github.com/getJobLength/M365-Coding-Harness
+cd M365-Coding-Harness
+cargo install --path crates/m365-coding-harness
+```
+
+On Windows, `run_shell` and `!command` use Windows PowerShell 5.1 (the model is told so), the token is kept in
+`%APPDATA%\m365-coding-harness\data\secrets`, and Windows Terminal is recommended for the full-screen UI.
+
 ## Log in
 
 You need a token from the Copilot web app. Pick one:
@@ -40,9 +54,10 @@ You need a token from the Copilot web app. Pick one:
 **A. Paste once (simplest)**
 
 1. Open <https://m365.cloud.microsoft/chat> in Chrome or Edge and sign in.
-2. Open DevTools (`⌥⌘I`) → **Network** → filter `chathub`.
+2. Open DevTools (`⌥⌘I` on macOS, `F12` on Windows) → **Network** → filter `chathub`.
 3. Send any message in Copilot, click the `chathub` request, and copy its **Request URL**.
 4. Run `m365-coding-harness login --clipboard` to read it from the clipboard, or `m365-coding-harness login` and paste it.
+   In PowerShell, `Get-Clipboard | m365-coding-harness login` works too.
 
 Repeat when the token expires (`m365-coding-harness status` shows how long it has left).
 
@@ -94,7 +109,7 @@ result, and every edit opens as a diff card you answer with one key.
 | `↑` / `↓` | input history |
 | `y` / `n` / `a` / `r` | in an approval card: apply, decline, apply all edits this session, decline with a reason |
 
-Mouse scrolling captures the mouse. To select text, hold `⌥ Option` (iTerm2) or `fn` (Terminal.app) while dragging.
+Mouse scrolling captures the mouse. To select text, hold `⌥ Option` (iTerm2) or `fn` (Terminal.app) while dragging, or `Shift` in Windows Terminal.
 
 ### Tools the model can use
 
@@ -160,7 +175,8 @@ Tune `max_input_tokens` in the config once you know your tenant's real limit.
 ## Configuration
 
 `m365-coding-harness config` prints the path (on macOS
-`~/Library/Application Support/m365-coding-harness/config.toml`) and the effective settings. Example:
+`~/Library/Application Support/m365-coding-harness/config.toml`, on Windows
+`%APPDATA%\m365-coding-harness\config\config.toml`) and the effective settings. Example:
 
 ```toml
 max_input_tokens = 24000     # estimated tokens per request (system prompt + conversation)
