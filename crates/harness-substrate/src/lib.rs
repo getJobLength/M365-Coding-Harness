@@ -17,4 +17,4 @@ pub use backend::{SubstrateBackend, SubstrateOptions, flatten_request};
 pub use creds::{CredError, Credentials};
 pub use listener::{ListenerConfig, ListenerHooks, serve_token_listener};
 pub use models::{DEFAULT_MODEL, ManualModel, ModelChoice, ModelStore};
-pub use store::SecretStore;
+pub use store::{SecretBackend, SecretStore};

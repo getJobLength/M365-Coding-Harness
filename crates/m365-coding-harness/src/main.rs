@@ -122,7 +122,10 @@ impl App {
     fn load() -> Result<Self> {
         let paths = Paths::discover()?;
         let config = Config::load(&paths.config_file)?;
-        let store = Arc::new(SecretStore::new(SERVICE, paths.data_dir.join("secrets")));
+        let store = Arc::new(
+            SecretStore::new(SERVICE, paths.data_dir.join("secrets"))
+                .with_keychain(config.use_keychain),
+        );
         let creds = match store.load(KEY_CREDS) {
             Ok(Some(json)) => serde_json::from_str(&json).ok(),
             Ok(None) => None,
