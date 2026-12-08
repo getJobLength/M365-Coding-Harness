@@ -544,6 +544,7 @@ pub async fn run(agent: Agent, chans: Channels, opts: TuiOptions) -> Result<()> 
     };
 
     let mut terminal = ratatui::init();
+    install_panic_hook();
     let mut out = stdout();
     let _ = execute!(out, EnableMouseCapture, EnableBracketedPaste);
     let enhanced = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
@@ -615,7 +616,48 @@ pub async fn run(agent: Agent, chans: Channels, opts: TuiOptions) -> Result<()> 
     }
     let _ = execute!(out, DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
+    let _ = std::panic::take_hook();
     result
+}
+
+static PANIC_MESSAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The message of the last panic caught by the UI's hook.
+pub(crate) fn take_panic_message() -> Option<String> {
+    PANIC_MESSAGE.lock().ok()?.take()
+}
+
+/// A panic in a background task is caught and shown in the conversation, so
+/// it must not restore the terminal underneath the running UI (which is what
+/// ratatui's own hook does). A panic on the UI thread restores the terminal,
+/// mouse included, before printing.
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".into());
+        let msg = match info.location() {
+            Some(l) => format!("{msg} ({}:{})", l.file(), l.line()),
+            None => msg,
+        };
+        if let Ok(mut m) = PANIC_MESSAGE.lock() {
+            *m = Some(msg);
+        }
+        if std::thread::current().name() == Some("main") {
+            let _ = execute!(
+                stdout(),
+                PopKeyboardEnhancementFlags,
+                DisableMouseCapture,
+                DisableBracketedPaste
+            );
+            ratatui::restore();
+            previous(info);
+        }
+    }));
 }
 
 #[cfg(test)]

@@ -65,8 +65,18 @@ pub struct SubstrateBackend {
     model_patch: SharedModelPatch,
 }
 
+/// rustls needs a process-wide crypto provider before the first TLS
+/// connection; without one it panics on the first wss:// connect.
+pub fn install_crypto_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+}
+
 impl SubstrateBackend {
     pub fn new(creds: SharedCreds, options: SubstrateOptions) -> Self {
+        install_crypto_provider();
         Self {
             creds,
             options,
@@ -255,6 +265,7 @@ impl ChatBackend for SubstrateBackend {
             ws_request.headers_mut().insert("Origin", origin);
         }
 
+        install_crypto_provider();
         let connect = tokio_tungstenite::connect_async(ws_request);
         let (mut ws, _resp) = tokio::time::timeout(
             Duration::from_secs(self.options.connect_timeout_secs),
@@ -499,6 +510,31 @@ mod tests {
         let mut sink = |_: &str| {};
         let err = backend.complete(&req(), &mut sink).await.unwrap_err();
         assert!(matches!(err, BackendError::RateLimited(_)), "{err}");
+    }
+
+    /// A wss:// connect must reach the TLS handshake without rustls panicking
+    /// for lack of a crypto provider.
+    #[tokio::test]
+    async fn tls_connect_fails_cleanly() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                drop(sock);
+            }
+        });
+        let token = fake_token("o", "t", crate::creds::now_secs() + 3600);
+        let creds = Credentials::from_input(&format!(
+            "wss://localhost:{port}/m365Copilot/Chathub/o@t?access_token={token}"
+        ))
+        .unwrap();
+        let backend = SubstrateBackend::new(
+            Arc::new(RwLock::new(Some(creds))),
+            SubstrateOptions::default(),
+        );
+        let mut sink = |_: &str| {};
+        let err = backend.complete(&req(), &mut sink).await.unwrap_err();
+        assert!(matches!(err, BackendError::Transport(_)), "{err}");
     }
 
     #[tokio::test]
