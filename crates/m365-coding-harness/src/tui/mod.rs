@@ -66,6 +66,13 @@ impl Controller {
     pub fn on_event(&mut self, ev: UiEvent) {
         match ev {
             UiEvent::Captured(v) => {
+                let first = !self.models.has_template();
+                match self.models.set_template(&v) {
+                    Ok(n) if first => self.state.push(Block::Notice(format!(
+                        "copied the request format from the Copilot web app ({n} fields); requests now use it"
+                    ))),
+                    _ => {}
+                }
                 let Some(name) = self.state.learning.take() else {
                     return;
                 };

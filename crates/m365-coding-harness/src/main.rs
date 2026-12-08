@@ -82,6 +82,12 @@ enum Command {
     Chat,
     /// Print the config file path and effective settings.
     Config,
+    /// Copy the Copilot web app's request format from a pasted WebSocket frame.
+    Capture {
+        /// Read the frame from the clipboard (macOS `pbpaste`).
+        #[arg(long)]
+        clipboard: bool,
+    },
     /// List, learn, pick or forget Copilot models.
     Models {
         #[command(subcommand)]
@@ -249,10 +255,7 @@ async fn login(app: &App, listen: bool, clipboard: bool) -> Result<()> {
     }
 
     let input = if clipboard {
-        let out = std::process::Command::new("pbpaste")
-            .output()
-            .context("cannot run pbpaste to read the clipboard")?;
-        String::from_utf8_lossy(&out.stdout).into_owned()
+        read_clipboard()?
     } else if std::io::stdin().is_terminal() {
         println!(
             "Paste the chathub request URL from your browser's DevTools (or an access token), then press Enter."
@@ -337,7 +340,8 @@ fn build_agent(
     }
     let backend = SubstrateBackend::new(app.creds.clone(), app.config.substrate.clone())
         .with_trace(trace)
-        .with_model_patch(app.models.patch.clone());
+        .with_model_patch(app.models.patch.clone())
+        .with_template(app.models.template.clone());
     let tools = harness_tools::default_registry();
     let ctx = ToolContext {
         root: root.to_path_buf(),
@@ -447,7 +451,13 @@ async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -
         yes_edits || app.config.auto_approve_edits,
     ));
     let mut agent = build_agent(app, root, approver, trace)?;
-    app.spawn_renewal_listener(|_| {}, |e| eprintln!("warning: {e}"));
+    let models = app.models.clone();
+    app.spawn_renewal_listener(
+        move |v| {
+            let _ = models.set_template(&v);
+        },
+        |e| eprintln!("warning: {e}"),
+    );
     let session_file = new_session_file(app);
     let mut printer = Printer::new();
     let mut rl = rustyline::DefaultEditor::new()?;
@@ -524,6 +534,39 @@ async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = rl.save_history(&history);
+    Ok(())
+}
+
+fn read_clipboard() -> Result<String> {
+    let out = std::process::Command::new("pbpaste")
+        .output()
+        .context("cannot run pbpaste to read the clipboard")?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn capture_cmd(app: &App, clipboard: bool) -> Result<()> {
+    let text = if clipboard {
+        read_clipboard()?
+    } else if std::io::stdin().is_terminal() {
+        println!("Paste the chat frame the Copilot web app sent, then press Enter.");
+        println!(
+            "How: DevTools → Network → chathub → Messages → click the long green (sent) message that contains \"target\":\"chat\" → right-click → Copy message."
+        );
+        read_long_line()?
+    } else {
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s)?;
+        s
+    };
+    let value = harness_substrate::models::parse_pasted(&text)
+        .context("that is not a chathub frame or JSON; copy the sent message that contains \"target\":\"chat\"")?;
+    let n = app
+        .models
+        .set_template(&value)
+        .map_err(anyhow::Error::msg)?;
+    println!(
+        "Saved the web app's request format ({n} fields, without your message text or ids). Requests now use it."
+    );
     Ok(())
 }
 
@@ -664,6 +707,7 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Capture { clipboard } => capture_cmd(&app, clipboard),
         Command::Models { action } => models_cmd(&app, action.unwrap_or(ModelsAction::List)).await,
         Command::Chat => {
             if !cli.plain && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {

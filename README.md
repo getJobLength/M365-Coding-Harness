@@ -177,6 +177,19 @@ idle_timeout_secs = 120
 [substrate.extra_arguments]  # merged into the chat invocation
 ```
 
+## If Copilot answers `InvalidRequest`
+
+Your tenant expects fields the harness does not send by default. Give it the web app's own request once:
+
+- **With the userscript (0.2+)**: keep the harness open and send any message in the Copilot web app. The harness
+  copies the request format automatically and says so.
+- **Without it**: in the web app open DevTools → **Network** → `chathub` → **Messages**, send a message, click the
+  long sent (green) message that contains `"target":"chat"`, right-click → **Copy message**, then run
+  `m365-coding-harness capture --clipboard`.
+
+Your message text, ids and timestamps are removed before it is saved (in `models.json`); every request then uses
+that format with your prompt in it.
+
 ## First run: verify the protocol
 
 Before relying on it, check the wire format against your tenant:
