@@ -215,6 +215,25 @@ pub fn conversation_lines(s: &AppState, width: usize) -> Vec<Line<'static>> {
                 }
                 out.push(Line::default());
             }
+            Block::Diff(diff) => {
+                for l in diff.lines() {
+                    let style = if l.starts_with("+++") || l.starts_with("---") {
+                        t.bold(t.text)
+                    } else if l.starts_with('+') {
+                        t.fg(t.ok)
+                    } else if l.starts_with('-') {
+                        t.fg(t.err)
+                    } else if l.starts_with("@@") {
+                        t.fg(t.accent2)
+                    } else {
+                        t.muted()
+                    };
+                    for piece in markdown::hard_wrap(l, inner.saturating_sub(2)) {
+                        out.push(Line::from(Span::styled(format!("  {piece}"), style)));
+                    }
+                }
+                out.push(Line::default());
+            }
             Block::Shell {
                 command,
                 output,

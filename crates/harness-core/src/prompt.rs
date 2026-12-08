@@ -28,7 +28,7 @@ To use tools, reply with one or more blocks in exactly this form, then stop and 
 - At most {} tool calls per reply; independent reads can go in one reply.\n\
 - Paths are relative to the repository root.\n\
 - Search with grep or glob, then read only the line ranges you need.\n\
-- Read a file before editing it. edit_file replaces an exact, unique snippet; include enough surrounding lines to make it unique.\n\
+- Read a file before editing it. edit_file replaces an exact, unique snippet; include enough surrounding lines to make it unique. For several changes to one file, send one edit_file call with an `edits` list.\n\
 - Results arrive as <tool_result> blocks. Never invent results.\n\
 - Be terse. No explanations unless asked.\n\
 - When the task is done, reply with a short summary and no tool_call block.\n",

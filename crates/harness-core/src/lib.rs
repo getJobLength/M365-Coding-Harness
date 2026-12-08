@@ -7,6 +7,7 @@
 pub mod agent;
 pub mod backend;
 pub mod context;
+pub mod journal;
 pub mod mock;
 pub mod prompt;
 pub mod protocol;
@@ -15,6 +16,7 @@ pub mod tool;
 pub use agent::{Agent, AgentConfig, AgentError, AgentEvents, TaskHints};
 pub use backend::{BackendError, ChatBackend, ChatMessage, ChatRequest, ChatRole};
 pub use context::{ContextBudget, Entry, EntryRole, Transcript, estimate_tokens};
+pub use journal::{FileJournal, UndoReport};
 pub use protocol::{ParsedReply, ToolCall, parse_reply};
 pub use tool::{
     Approval, ApprovalKind, ApprovalRequest, Approver, Limits, Tool, ToolContext, ToolRegistry,

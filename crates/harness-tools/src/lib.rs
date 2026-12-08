@@ -16,6 +16,7 @@ use std::sync::Arc;
 use harness_core::ToolRegistry;
 
 pub use allow::Allowlist;
+pub use edit::session_diff;
 pub use paths::{canonicalize, resolve};
 pub use relevant::{RelevantFile, keywords, relevant_files, relevant_files_note};
 pub use search::repo_map;
