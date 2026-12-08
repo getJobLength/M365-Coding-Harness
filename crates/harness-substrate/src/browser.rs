@@ -258,7 +258,11 @@ async fn launch(exe: &Path, profile: &Path, mode: Mode) -> Result<Browser, Brows
                 .arg("--disable-renderer-backgrounding")
                 .arg("--disable-backgrounding-occluded-windows");
         }
-        Mode::Visible => {}
+        Mode::Visible => {
+            // Edge remembers the last window position, which may be the
+            // off-screen one from a refresh.
+            cmd.arg("--window-position=80,60");
+        }
     }
     if std::env::var_os("M365_HARNESS_BROWSER_NO_SANDBOX").is_some() {
         // For containers that run as root; never needed on a desktop.
