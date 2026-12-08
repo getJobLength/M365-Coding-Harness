@@ -64,6 +64,9 @@ enum Command {
         /// Wait for the browser userscript to send the token to 127.0.0.1.
         #[arg(long)]
         listen: bool,
+        /// Read the chathub URL from the clipboard (macOS `pbpaste`).
+        #[arg(long, conflicts_with = "listen")]
+        clipboard: bool,
     },
     /// Show login state and token expiry.
     Status,
@@ -201,7 +204,7 @@ fn describe_expiry(c: &Credentials) -> String {
     }
 }
 
-async fn login(app: &App, listen: bool) -> Result<()> {
+async fn login(app: &App, listen: bool, clipboard: bool) -> Result<()> {
     if listen {
         let key = app.pairing_key(true)?.expect("created");
         let port = app.config.listener_port;
@@ -242,18 +245,27 @@ async fn login(app: &App, listen: bool) -> Result<()> {
         return Ok(());
     }
 
-    println!(
-        "Paste the chathub request URL from your browser's DevTools (or an access token), then press Enter."
-    );
-    println!(
-        "How: open https://m365.cloud.microsoft/chat → DevTools → Network → filter \"chathub\" → send a message → copy the request URL."
-    );
-    let mut input = String::new();
-    if std::io::stdin().is_terminal() {
-        std::io::stdin().read_line(&mut input)?;
+    let input = if clipboard {
+        let out = std::process::Command::new("pbpaste")
+            .output()
+            .context("cannot run pbpaste to read the clipboard")?;
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    } else if std::io::stdin().is_terminal() {
+        println!(
+            "Paste the chathub request URL from your browser's DevTools (or an access token), then press Enter."
+        );
+        println!(
+            "How: open https://m365.cloud.microsoft/chat → DevTools → Network → filter \"chathub\" → send a message → copy the request URL."
+        );
+        println!(
+            "Tip: `m365-coding-harness login --clipboard` reads it straight from the clipboard."
+        );
+        read_long_line()?
     } else {
+        let mut input = String::new();
         std::io::stdin().read_to_string(&mut input)?;
-    }
+        input
+    };
     let creds = Credentials::from_input(&input)?;
     App::save_creds(&app.store, &creds)?;
     println!(
@@ -267,6 +279,17 @@ async fn login(app: &App, listen: bool) -> Result<()> {
         app.store.backend_name()
     );
     Ok(())
+}
+
+/// Read one pasted line in raw mode. A normal terminal read is cooked, and
+/// macOS cuts a cooked line off at 1024 bytes, shorter than a chathub URL.
+fn read_long_line() -> Result<String> {
+    let mut rl = rustyline::DefaultEditor::new()?;
+    match rl.readline("› ") {
+        Ok(line) => Ok(line),
+        Err(ReadlineError::Interrupted | ReadlineError::Eof) => bail!("cancelled"),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn status(app: &App) -> Result<()> {
@@ -608,7 +631,7 @@ async fn main() -> Result<()> {
             .map_err(anyhow::Error::msg)?;
     }
     match command {
-        Command::Login { listen } => login(&app, listen).await,
+        Command::Login { listen, clipboard } => login(&app, listen, clipboard).await,
         Command::Status => status(&app),
         Command::Logout => {
             app.store.delete(KEY_CREDS).map_err(anyhow::Error::msg)?;

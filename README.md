@@ -42,7 +42,7 @@ You need a token from the Copilot web app. Pick one:
 1. Open <https://m365.cloud.microsoft/chat> in Chrome or Edge and sign in.
 2. Open DevTools (`⌥⌘I`) → **Network** → filter `chathub`.
 3. Send any message in Copilot, click the `chathub` request, and copy its **Request URL**.
-4. Run `m365-coding-harness login` and paste it.
+4. Run `m365-coding-harness login --clipboard` to read it from the clipboard, or `m365-coding-harness login` and paste it.
 
 Repeat when the token expires (`m365-coding-harness status` shows how long it has left).
 
