@@ -17,7 +17,7 @@ short-lived session token from **your own** signed-in browser, like the
   Your data stays in your tenant, as in the browser, but it is your call and your account.
 - **Human in the loop.** Every file write and every shell command asks first (edits can be auto-approved
   per session; shell commands never are). There is no unattended mode by design.
-- **Tokens** last about 60 to 75 minutes. They are stored in the macOS Keychain and never logged.
+- **Tokens** last about 60 to 75 minutes. They are stored in an owner-only file (`~/Library/Application Support/m365-coding-harness/secrets`, mode 0600) and never logged. Set `use_keychain = true` to use the macOS Keychain instead; macOS then asks for your Keychain password after every reinstall.
 
 The wire format in `crates/harness-substrate` follows public reverse-engineering of the Copilot chat hub and
 is **not yet verified against a real tenant**. See [First run: verify the protocol](#first-run-verify-the-protocol).
@@ -193,7 +193,7 @@ Before relying on it, check the wire format against your tenant:
 ```
 crates/harness-core        agent loop, tool-call protocol, context budget, backend trait, mock backend
 crates/harness-tools       read/list/glob/grep/edit/write/shell/git tools with caps and path confinement
-crates/harness-substrate   Substrate ChatHub backend, credentials, Keychain store, localhost token listener
+crates/harness-substrate   Substrate ChatHub backend, credentials, secret store, localhost token listener
 crates/m365-coding-harness the CLI and REPL
 browser/                   Tampermonkey userscript that forwards the token
 ```
