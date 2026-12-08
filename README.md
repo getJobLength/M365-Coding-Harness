@@ -122,8 +122,32 @@ Mouse scrolling captures the mouse. To select text, hold `⌥ Option` (iTerm2) o
 | `write_file` | Create or overwrite a file; shows a diff | yes |
 | `run_shell` | Run a command in the repo root, output trimmed | always |
 | `git_status`, `git_diff` | Read-only git | no |
+| `<server>.<tool>` | A tool from an [MCP server](#mcp-servers) | yes, unless trusted |
 
 Paths are confined to the repository, including through symlinks.
+
+### MCP servers
+
+Tools from [MCP](https://modelcontextprotocol.io) servers are offered to Copilot next to the built-in
+ones, named `<server>.<tool>`. Add stdio servers to the config:
+
+```toml
+[mcp_servers.github]
+command = "npx"                       # on Windows `npx` is found as npx.cmd
+args = ["-y", "@modelcontextprotocol/server-github"]
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "..." }
+tools = ["get_issue", "search_code"]  # optional: only list these (default: all, at most 40)
+auto_approve = ["get_issue"]          # optional: run these without asking; "*" trusts the whole server
+timeout_secs = 60                     # startup and per call
+# enabled = false                     # keep the entry but don't start it
+```
+
+Servers start with the session, in the repo root, and stop when it ends. A line per server says how
+many tools it added, or why it did not start; a server that fails doesn't stop the session. Every call
+asks first, like a shell command, showing the tool and its arguments, unless the tool is in
+`auto_approve`. Results are capped like any tool output. Each tool adds a line to the system prompt,
+which is resent every turn, so use `tools` to keep busy servers small. `config` hides `env` values when
+it prints settings. HTTP servers are not supported yet.
 
 ## Switching models
 

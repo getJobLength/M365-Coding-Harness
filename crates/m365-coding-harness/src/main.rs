@@ -329,12 +329,12 @@ fn status(app: &App) -> Result<()> {
     Ok(())
 }
 
-fn build_agent(
+async fn build_agent(
     app: &App,
     root: &Path,
     approver: Arc<dyn harness_core::Approver>,
     trace: Option<PathBuf>,
-) -> Result<Agent> {
+) -> Result<(Agent, Vec<String>)> {
     if app.creds.read().unwrap().is_none() {
         bail!("not logged in; run `m365-coding-harness login` first");
     }
@@ -342,7 +342,9 @@ fn build_agent(
         .with_trace(trace)
         .with_model_patch(app.models.patch.clone())
         .with_template(app.models.template.clone());
-    let tools = harness_tools::default_registry();
+    let mut tools = harness_tools::default_registry();
+    let notices =
+        harness_tools::register_mcp_servers(&app.config.mcp_servers, root, &mut tools).await;
     let ctx = ToolContext {
         root: root.to_path_buf(),
         approver,
@@ -364,13 +366,14 @@ fn build_agent(
         project_instructions: agents_md.as_deref(),
         max_calls_per_reply: app.config.max_calls_per_reply,
     });
-    Ok(Agent::new(
+    let agent = Agent::new(
         Arc::new(backend),
         tools,
         ctx,
         system,
         app.config.agent_config(),
-    ))
+    );
+    Ok((agent, notices))
 }
 
 pub(crate) fn save_session(path: &Path, agent: &Agent) {
@@ -423,7 +426,10 @@ async fn chat_tui(app: &App, root: &Path, cli: &Cli) -> Result<()> {
         cli.yes_edits || app.config.auto_approve_edits,
     ));
     let auto_edits = approver.auto_edits.clone();
-    let agent = build_agent(app, root, approver, cli.trace_frames.clone())?;
+    let (agent, notices) = build_agent(app, root, approver, cli.trace_frames.clone()).await?;
+    for n in notices {
+        let _ = chans.ui_tx.send(tui::UiEvent::Notice(n));
+    }
     let capture_tx = chans.ui_tx.clone();
     let error_tx = chans.ui_tx.clone();
     app.spawn_renewal_listener(
@@ -450,7 +456,10 @@ async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -
     let approver = Arc::new(TerminalApprover::new(
         yes_edits || app.config.auto_approve_edits,
     ));
-    let mut agent = build_agent(app, root, approver, trace)?;
+    let (mut agent, notices) = build_agent(app, root, approver, trace).await?;
+    for n in notices {
+        eprintln!("{n}");
+    }
     let models = app.models.clone();
     app.spawn_renewal_listener(
         move |v| {
@@ -709,14 +718,18 @@ async fn main() -> Result<()> {
         }
         Command::Config => {
             println!("# {}", app.paths.config_file.display());
-            print!("{}", toml::to_string_pretty(&app.config)?);
+            print!("{}", toml::to_string_pretty(&app.config.redacted())?);
             Ok(())
         }
         Command::Run { prompt } => {
             let approver = Arc::new(TerminalApprover::new(
                 cli.yes_edits || app.config.auto_approve_edits,
             ));
-            let mut agent = build_agent(&app, &root, approver, cli.trace_frames.clone())?;
+            let (mut agent, notices) =
+                build_agent(&app, &root, approver, cli.trace_frames.clone()).await?;
+            for n in notices {
+                eprintln!("{n}");
+            }
             let mut printer = Printer::new();
             let ok = run_once(&mut agent, &prompt.join(" "), &mut printer).await;
             let file = app

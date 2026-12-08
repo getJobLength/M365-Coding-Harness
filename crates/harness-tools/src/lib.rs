@@ -4,6 +4,7 @@
 mod edit;
 mod fs;
 mod git;
+mod mcp;
 mod paths;
 mod search;
 mod shell;
@@ -13,6 +14,7 @@ use std::sync::Arc;
 
 use harness_core::ToolRegistry;
 
+pub use mcp::{McpClient, McpServerConfig, McpTool, RemoteTool, register_mcp_servers};
 pub use paths::{canonicalize, resolve};
 pub use search::repo_map;
 pub use shell::{SHELL_NAME, shell_command};

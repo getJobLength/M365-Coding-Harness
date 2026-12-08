@@ -702,6 +702,21 @@ fn draw_approval(f: &mut Frame, over: Rect, s: &mut AppState) {
                 t.muted(),
             )));
         }
+        ApprovalKind::External => {
+            body.push(Line::default());
+            body.push(Line::from(vec![
+                Span::styled("  ⚙ ", t.bold(t.active)),
+                Span::styled(p.request.summary.clone(), t.bold(t.text)),
+            ]));
+            for l in p.request.preview.as_deref().unwrap_or("").lines() {
+                body.push(Line::from(Span::styled(format!("    {l}"), t.muted())));
+            }
+            body.push(Line::default());
+            body.push(Line::from(Span::styled(
+                "  Calls an MCP server tool. Its result goes back to Copilot.",
+                t.muted(),
+            )));
+        }
         ApprovalKind::Edit => {
             for l in p.request.preview.as_deref().unwrap_or("").lines() {
                 let style = if l.starts_with("+++") || l.starts_with("---") {
@@ -731,6 +746,7 @@ fn draw_approval(f: &mut Frame, over: Rect, s: &mut AppState) {
     let title = match p.request.kind {
         ApprovalKind::Edit => format!(" ✎ {} ", p.request.summary),
         ApprovalKind::Shell => " ▶ run this command? ".to_string(),
+        ApprovalKind::External => " ⚙ call this tool? ".to_string(),
     };
     let footer = if let Some(reason) = &p.reason {
         Line::from(vec![

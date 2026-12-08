@@ -262,6 +262,10 @@ impl Approver for TerminalApprover {
                 "{} [y]es / [n]o / or type why not: ",
                 style.bold(&format!("Run: {}", request.summary))
             ),
+            ApprovalKind::External => format!(
+                "{} [y]es / [n]o / or type why not: ",
+                style.bold(&format!("Call: {}?", request.summary))
+            ),
         };
         text.push_str(&question);
         let kind = request.kind;

@@ -314,7 +314,9 @@ impl AppState {
         if let Some(mut p) = self.approval.take() {
             let label = match (&approval, p.request.kind) {
                 (Approval::Yes, ApprovalKind::Edit) => format!("applied · {}", p.request.summary),
-                (Approval::Yes, ApprovalKind::Shell) => format!("approved · {}", p.request.summary),
+                (Approval::Yes, ApprovalKind::Shell | ApprovalKind::External) => {
+                    format!("approved · {}", p.request.summary)
+                }
                 (Approval::No { reason: Some(r) }, _) => {
                     format!("declined · {} · \"{r}\"", p.request.summary)
                 }
