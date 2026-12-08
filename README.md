@@ -22,7 +22,23 @@ short-lived session token from **your own** signed-in browser, like the
 The wire format in `crates/harness-substrate` follows public reverse-engineering of the Copilot chat hub and
 is **not yet verified against a real tenant**. See [First run: verify the protocol](#first-run-verify-the-protocol).
 
-## Install (macOS)
+## Install from a release
+
+Each [release](https://github.com/getJobLength/M365-Coding-Harness/releases) has ready-built binaries:
+
+| System | File |
+| --- | --- |
+| Windows (x64) | `m365-coding-harness-<version>-x86_64-pc-windows-msvc.zip` |
+| macOS (Apple silicon) | `m365-coding-harness-<version>-aarch64-apple-darwin.tar.gz` |
+| macOS (Intel) | `m365-coding-harness-<version>-x86_64-apple-darwin.tar.gz` |
+| Linux (x64) | `m365-coding-harness-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+
+Unpack it and put `m365-coding-harness` (`.exe` on Windows) somewhere on your `PATH`. The archive also has
+the README and the browser userscript. The binaries are not signed: on macOS run
+`xattr -d com.apple.quarantine m365-coding-harness` once, and on Windows choose **More info → Run anyway** if
+SmartScreen asks. To build from source instead, see below.
+
+## Install from source (macOS)
 
 ```sh
 curl https://sh.rustup.rs -sSf | sh          # if you don't have Rust yet
@@ -33,7 +49,7 @@ cargo install --path crates/m365-coding-harness
 
 Optional shorter name: `alias m365=m365-coding-harness` in your `~/.zshrc`.
 
-## Install (Windows)
+## Install from source (Windows)
 
 You need the Visual Studio Build Tools with **Desktop development with C++** and Rust from
 [rustup.rs](https://rustup.rs) (`rustup-init.exe`, default MSVC toolchain). Then, in PowerShell:
