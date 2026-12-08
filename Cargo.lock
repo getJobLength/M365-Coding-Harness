@@ -1438,6 +1438,7 @@ dependencies = [
  "rustyline",
  "serde",
  "serde_json",
+ "tempfile",
  "textwrap",
  "tokio",
  "toml",
