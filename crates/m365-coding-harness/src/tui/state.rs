@@ -72,6 +72,8 @@ pub struct Session {
     pub repo: String,
     pub branch: Option<String>,
     pub workdir: String,
+    /// Project rules file in use, e.g. `AGENTS.md`.
+    pub rules: Option<String>,
 }
 
 pub struct SlashCommand {
@@ -478,6 +480,7 @@ mod tests {
                 repo: "demo".into(),
                 branch: Some("main".into()),
                 workdir: "/tmp/demo".into(),
+                rules: None,
             },
         )
     }

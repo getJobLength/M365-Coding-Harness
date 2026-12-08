@@ -86,7 +86,7 @@ m365-coding-harness sessions [--all]      # saved sessions, newest first
 m365-coding-harness status | logout | config | models
 ```
 
-Put project rules in an `AGENTS.md` at the repo root; it is included in every request.
+Put project rules in an `AGENTS.md` at the repo root; it is included in every request. See [Project rules](#project-rules).
 
 With each request the harness searches the repo for the request's words (names, paths, identifiers) and
 tells Copilot which files look relevant, so it starts in the right place. Set `relevant_files = 0` in the
@@ -138,6 +138,18 @@ Paths are confined to the repository, including through symlinks.
 A file you changed yourself afterwards is left alone. Changes made by shell commands are not undone.
 `/diff` shows everything Copilot changed this session as one diff.
 
+### Project rules
+
+The harness reads the first of these files at the repo root and adds it to every request:
+
+1. `AGENTS.md`
+2. `CLAUDE.md`
+3. `.github/copilot-instructions.md`
+
+So a repo already set up for another coding agent works as is. The sidebar shows which file is in use (`rules: AGENTS.md`).
+
+A folder can have its own `AGENTS.md` (or `CLAUDE.md`) with rules for the code inside it, such as `web/AGENTS.md` saying "use pnpm". These are added only once Copilot reads, edits or lists something in that folder, so they cost nothing until they matter. You'll see a line like `following web/AGENTS.md` when one is picked up; it then stays in the prompt until `/new`. Each file is cut at `agents_md_max_chars` (default 4000).
+
 ## Switching models
 
 M365 Copilot offers different models per tenant (for example Auto, Quick response, Think deeper, a GPT model,
@@ -181,7 +193,7 @@ Copilot gets the whole conversation on every turn and has no prompt caching, so 
 - Edits are sent as small search/replace snippets, never whole files.
 - An unchanged file range that is still in context is not sent again.
 - Over budget, old tool outputs shrink to one-line stubs first, then the oldest turns become short notes.
-- The system prompt is short, with a size-capped file list and your `AGENTS.md`.
+- The system prompt is short, with a size-capped file list and your project rules file.
 
 Tune `max_input_tokens` in the config once you know your tenant's real limit.
 

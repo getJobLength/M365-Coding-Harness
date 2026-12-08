@@ -6,6 +6,8 @@ pub struct PromptInputs<'a> {
     pub tools: &'a [ToolSpec],
     pub repo_map: &'a str,
     pub project_instructions: Option<&'a str>,
+    /// File the project instructions came from, e.g. `AGENTS.md`.
+    pub instructions_source: &'a str,
     pub max_calls_per_reply: usize,
 }
 
@@ -41,7 +43,11 @@ To use tools, reply with one or more blocks in exactly this form, then stop and 
     if let Some(instr) = inputs.project_instructions {
         let instr = instr.trim();
         if !instr.is_empty() {
-            s.push_str("\nProject instructions (AGENTS.md):\n");
+            let source = match inputs.instructions_source.trim() {
+                "" => "AGENTS.md",
+                s => s,
+            };
+            s.push_str(&format!("\nProject instructions ({source}):\n"));
             s.push_str(instr);
             s.push('\n');
         }
@@ -52,4 +58,24 @@ To use tools, reply with one or more blocks in exactly this form, then stop and 
         s.push('\n');
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_instructions_with_their_source() {
+        let s = system_prompt(&PromptInputs {
+            tools: &[],
+            repo_map: "",
+            project_instructions: Some("use tabs"),
+            instructions_source: "CLAUDE.md",
+            max_calls_per_reply: 4,
+        });
+        assert!(
+            s.contains("Project instructions (CLAUDE.md):\nuse tabs"),
+            "{s}"
+        );
+    }
 }

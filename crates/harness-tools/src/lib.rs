@@ -6,6 +6,7 @@ mod fs;
 mod git;
 mod paths;
 mod relevant;
+mod rules;
 mod search;
 mod shell;
 mod text;
@@ -17,6 +18,9 @@ use harness_core::ToolRegistry;
 pub use edit::session_diff;
 pub use paths::{canonicalize, resolve};
 pub use relevant::{RelevantFile, keywords, relevant_files, relevant_files_note};
+pub use rules::{
+    FOLDER_RULE_FILES, ROOT_RULE_FILES, Rules, call_path, folder_rules, project_rules,
+};
 pub use search::repo_map;
 pub use shell::{SHELL_NAME, shell_command};
 

@@ -11,6 +11,10 @@ use crate::context::{ContextBudget, EntryRole, Transcript, estimate_tokens, shor
 use crate::protocol::{ToolCall, format_tool_result, parse_reply};
 use crate::tool::{ToolContext, ToolRegistry};
 
+/// Finds extra rules (source, text) that apply once a tool call has run, such
+/// as a folder's own `AGENTS.md` when Copilot reads a file inside it.
+pub type FolderRulesHook = Arc<dyn Fn(&ToolCall) -> Vec<(String, String)> + Send + Sync>;
+
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
     /// Model round trips allowed for one user request.
@@ -68,6 +72,9 @@ pub struct Agent {
     transcript: Transcript,
     /// read_file args -> (hash of output, transcript index), for dedupe.
     reads: HashMap<String, (u64, usize)>,
+    folder_rules_hook: Option<FolderRulesHook>,
+    /// Folder rules picked up so far, in the order they were found.
+    folder_rules: Vec<(String, String)>,
     hints: Option<TaskHints>,
 }
 
@@ -87,7 +94,49 @@ impl Agent {
             config,
             transcript: Transcript::default(),
             reads: HashMap::new(),
+            folder_rules_hook: None,
+            folder_rules: Vec::new(),
             hints: None,
+        }
+    }
+
+    /// Pick up extra rules after each tool call; see [`FolderRulesHook`].
+    pub fn with_folder_rules(mut self, hook: FolderRulesHook) -> Self {
+        self.folder_rules_hook = Some(hook);
+        self
+    }
+
+    /// Sources of the folder rules in use, e.g. `web/AGENTS.md`.
+    pub fn folder_rule_sources(&self) -> Vec<&str> {
+        self.folder_rules.iter().map(|(s, _)| s.as_str()).collect()
+    }
+
+    /// The system prompt plus any folder rules found so far.
+    fn system_prompt(&self) -> std::borrow::Cow<'_, str> {
+        if self.folder_rules.is_empty() {
+            return self.system.as_str().into();
+        }
+        let mut s = self.system.clone();
+        for (source, text) in &self.folder_rules {
+            s.push_str(&format!(
+                "\nFolder instructions ({source}):\n{}\n",
+                text.trim()
+            ));
+        }
+        s.into()
+    }
+
+    /// Run the folder rules hook for a finished call and keep new rules.
+    fn pick_up_folder_rules(&mut self, call: &ToolCall, events: &mut dyn AgentEvents) {
+        let Some(hook) = &self.folder_rules_hook else {
+            return;
+        };
+        for (source, text) in hook(call) {
+            if self.folder_rules.iter().any(|(s, _)| *s == source) {
+                continue;
+            }
+            events.on_notice(&format!("following {source}"));
+            self.folder_rules.push((source, text));
         }
     }
 
@@ -143,16 +192,18 @@ impl Agent {
     pub fn restore(&mut self, transcript: Transcript) {
         self.transcript = transcript;
         self.reads.clear();
+        self.folder_rules.clear();
     }
 
     pub fn reset(&mut self) {
         self.transcript = Transcript::default();
         self.reads.clear();
+        self.folder_rules.clear();
     }
 
     /// Estimated tokens the next request would carry.
     pub fn estimated_tokens(&self) -> usize {
-        estimate_tokens(&self.system) + self.transcript.estimated_tokens()
+        estimate_tokens(&self.system_prompt()) + self.transcript.estimated_tokens()
     }
 
     /// Notes standing in for older steps that were folded away.
@@ -182,7 +233,8 @@ impl Agent {
         }
 
         for _ in 0..self.config.max_steps {
-            let fixed = estimate_tokens(&self.system);
+            let system = self.system_prompt().into_owned();
+            let fixed = estimate_tokens(&system);
             let report = self.config.budget.compact(&mut self.transcript, fixed);
             if report.changed() {
                 events.on_notice(&format!(
@@ -198,7 +250,7 @@ impl Agent {
                 ));
             }
 
-            let request = self.transcript.to_request(&self.system);
+            let request = self.transcript.to_request(&system);
             let reply = self.call_backend(&request, events).await?;
             events.on_reply_end();
             self.transcript
@@ -233,6 +285,9 @@ impl Agent {
                 events.on_tool_start(call);
                 let (ok, output) = self.run_tool(call).await;
                 events.on_tool_end(call, ok, &output);
+                if ok {
+                    self.pick_up_folder_rules(call, events);
+                }
                 let (output, fresh_read) = self.dedupe_read(call, ok, output);
                 let rendered = format_tool_result(call, ok, &output);
                 let stub = format!(
@@ -415,6 +470,49 @@ mod tests {
             .content
             .clone();
         assert!(last.contains("unchanged since your earlier read"), "{last}");
+    }
+
+    #[tokio::test]
+    async fn folder_rules_join_the_system_prompt_once() {
+        let call = "```tool_call\n{\"tool\":\"read_file\",\"args\":{\"path\":\"web/a.ts\"}}\n```";
+        let backend = Arc::new(ScriptedBackend::new([call, call, "done"]));
+        let hook: FolderRulesHook = Arc::new(|call: &ToolCall| {
+            let path = call.args["path"].as_str().unwrap_or("");
+            if path.starts_with("web/") {
+                vec![("web/AGENTS.md".to_string(), "use pnpm".to_string())]
+            } else {
+                Vec::new()
+            }
+        });
+        let mut a = agent(backend.clone()).with_folder_rules(hook);
+        let before = a.estimated_tokens();
+
+        struct Notices(Vec<String>);
+        impl AgentEvents for Notices {
+            fn on_notice(&mut self, m: &str) {
+                self.0.push(m.to_string());
+            }
+        }
+        let mut ev = Notices(Vec::new());
+        a.run_task("go", &mut ev).await.unwrap();
+        assert_eq!(ev.0, ["following web/AGENTS.md"]);
+
+        let reqs = backend.requests();
+        assert!(!reqs[0].system.contains("use pnpm"));
+        assert_eq!(
+            reqs[1]
+                .system
+                .matches("Folder instructions (web/AGENTS.md)")
+                .count(),
+            1
+        );
+        assert!(reqs[2].system.contains("use pnpm"));
+        assert_eq!(a.folder_rule_sources(), ["web/AGENTS.md"]);
+        assert!(a.estimated_tokens() > before);
+
+        a.reset();
+        assert!(a.folder_rule_sources().is_empty());
+        assert_eq!(a.estimated_tokens(), before);
     }
 
     #[tokio::test]

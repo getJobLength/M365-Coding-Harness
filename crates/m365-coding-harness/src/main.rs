@@ -370,19 +370,24 @@ fn build_agent(
     };
 
     let repo_map = harness_tools::repo_map(root, app.config.repo_map_entries);
-    let agents_md = std::fs::read_to_string(root.join("AGENTS.md"))
-        .ok()
-        .map(|s| {
-            s.chars()
-                .take(app.config.agents_md_max_chars)
-                .collect::<String>()
-        });
+    let max_chars = app.config.agents_md_max_chars;
+    let rules = harness_tools::project_rules(root, max_chars);
     let specs = tools.specs();
     let system = system_prompt(&PromptInputs {
         tools: &specs,
         repo_map: &repo_map,
-        project_instructions: agents_md.as_deref(),
+        project_instructions: rules.as_ref().map(|r| r.text.as_str()),
+        instructions_source: rules.as_ref().map_or("AGENTS.md", |r| r.source.as_str()),
         max_calls_per_reply: app.config.max_calls_per_reply,
+    });
+    let rules_root = root.to_path_buf();
+    let folder_rules: harness_core::FolderRulesHook = Arc::new(move |call| {
+        harness_tools::call_path(call)
+            .map(|path| harness_tools::folder_rules(&rules_root, path, max_chars))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.source, r.text))
+            .collect()
     });
     let agent = Agent::new(
         Arc::new(backend),
@@ -390,7 +395,8 @@ fn build_agent(
         ctx,
         system,
         app.config.agent_config(),
-    );
+    )
+    .with_folder_rules(folder_rules);
     let max_files = app.config.relevant_files;
     if max_files == 0 {
         return Ok(agent);
