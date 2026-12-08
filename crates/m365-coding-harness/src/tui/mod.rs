@@ -26,7 +26,8 @@ use harness_core::{Agent, Approval, ApprovalKind};
 use harness_substrate::Credentials;
 use tokio::sync::{Notify, mpsc};
 
-pub use state::{AppState, Block, Session};
+use crate::models::ModelControl;
+pub use state::{AppState, Block, ModelPicker, ModelRow, Session};
 pub use worker::{ChannelApprover, UiEvent, UiTx, WorkerCmd};
 
 pub struct Channels {
@@ -46,6 +47,7 @@ pub struct TuiOptions {
     pub auto_edits: Arc<AtomicBool>,
     pub creds: Arc<RwLock<Option<Credentials>>>,
     pub root: PathBuf,
+    pub models: ModelControl,
 }
 
 /// Controller: owns the state and the links to the worker.
@@ -56,9 +58,157 @@ pub struct Controller {
     cancel: Arc<Notify>,
     auto_edits: Arc<AtomicBool>,
     root: PathBuf,
+    models: ModelControl,
 }
 
 impl Controller {
+    /// Events from the worker and the listener.
+    pub fn on_event(&mut self, ev: UiEvent) {
+        match ev {
+            UiEvent::Captured(v) => {
+                let Some(name) = self.state.learning.take() else {
+                    return;
+                };
+                match self.models.learn(&name, &v) {
+                    Ok((saved, n)) => {
+                        let hint = if n < 2 {
+                            " Learn one more model so they can be told apart.".to_string()
+                        } else {
+                            let d = self
+                                .models
+                                .choices()
+                                .into_iter()
+                                .find(|c| c.name == saved)
+                                .map(|c| c.description)
+                                .unwrap_or_default();
+                            format!(" {d}.")
+                        };
+                        self.state
+                            .push(Block::Notice(format!("learned model `{saved}`.{hint}")));
+                    }
+                    Err(e) => {
+                        self.state
+                            .push(Block::Error(format!("cannot learn `{name}`: {e}")));
+                    }
+                }
+            }
+            other => self.state.apply(other),
+        }
+    }
+
+    fn model_rows(&self) -> Vec<ModelRow> {
+        self.models
+            .choices()
+            .into_iter()
+            .map(|c| ModelRow {
+                name: c.name,
+                description: c.description,
+            })
+            .collect()
+    }
+
+    fn open_model_picker(&mut self) {
+        let rows = self.model_rows();
+        let index = rows
+            .iter()
+            .position(|r| r.name == self.state.model)
+            .unwrap_or(0);
+        self.state.model_picker = Some(ModelPicker { rows, index });
+    }
+
+    fn use_model(&mut self, name: &str) {
+        match self.models.select(name, true) {
+            Ok(c) => {
+                self.state.model = c.name.clone();
+                self.state.push(Block::Notice(format!(
+                    "model: {} · {}",
+                    c.name, c.description
+                )));
+            }
+            Err(e) => self.state.push(Block::Error(e)),
+        }
+    }
+
+    /// F2: next model in the list.
+    fn cycle_model(&mut self) {
+        let rows = self.model_rows();
+        if rows.len() < 2 {
+            self.state.push(Block::Notice(
+                "only the default model so far; learn more with /models learn <name>".into(),
+            ));
+            return;
+        }
+        let i = rows
+            .iter()
+            .position(|r| r.name == self.state.model)
+            .map_or(0, |i| (i + 1) % rows.len());
+        let name = rows[i].name.clone();
+        self.use_model(&name);
+    }
+
+    fn models_command(&mut self, arg: &str) {
+        let (sub, rest) = arg
+            .split_once(' ')
+            .map(|(a, b)| (a, b.trim()))
+            .unwrap_or((arg, ""));
+        match sub {
+            "" => self.open_model_picker(),
+            "learn" if !rest.is_empty() => {
+                if let Err(e) = harness_substrate::models::normalize_name(rest) {
+                    self.state.push(Block::Error(e));
+                    return;
+                }
+                self.state.learning = Some(rest.to_string());
+                self.state.push(Block::Notice(format!(
+                    "learning `{rest}`: pick that model in the Copilot web app and send any message there (the userscript must be running). Only the request settings are kept, not your message."
+                )));
+            }
+            "learn" => self
+                .state
+                .push(Block::Error("usage: /models learn <name>".into())),
+            "cancel" => {
+                self.state.learning = None;
+                self.state.push(Block::Notice("stopped learning".into()));
+            }
+            "forget" if !rest.is_empty() => match self.models.forget(rest) {
+                Ok(()) => {
+                    self.state.model = self.models.current();
+                    self.state
+                        .push(Block::Notice(format!("forgot model `{rest}`")));
+                }
+                Err(e) => self.state.push(Block::Error(e)),
+            },
+            "use" if !rest.is_empty() => self.use_model(rest),
+            name => self.use_model(name),
+        }
+    }
+
+    fn on_picker_key(&mut self, key: KeyEvent) {
+        let Some(p) = self.state.model_picker.as_mut() else {
+            return;
+        };
+        match key.code {
+            KeyCode::Up => p.index = p.index.saturating_sub(1),
+            KeyCode::Down => p.index = (p.index + 1).min(p.rows.len().saturating_sub(1)),
+            KeyCode::Enter => {
+                let name = p.rows.get(p.index).map(|r| r.name.clone());
+                self.state.model_picker = None;
+                if let Some(n) = name {
+                    self.use_model(&n);
+                }
+            }
+            KeyCode::Char('l') => {
+                self.state.model_picker = None;
+                self.state.composer.set("/models learn ");
+            }
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::F(2) => self.state.model_picker = None,
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.state.model_picker = None
+            }
+            _ => {}
+        }
+    }
+
     fn submit(&mut self) {
         let text = self.state.composer.text().trim().to_string();
         if text.is_empty() {
@@ -120,13 +270,16 @@ impl Controller {
                 };
                 s.push(Block::Notice(msg));
             }
+            "models" => self.models_command(arg),
+            "model" if arg.is_empty() => self.open_model_picker(),
+            "model" => self.use_model(arg),
             "sidebar" => s.sidebar = !s.sidebar,
             "theme" => {
                 s.theme = if arg.is_empty() { s.theme.next() } else { theme::by_name(arg).unwrap_or(s.theme) };
                 s.push(Block::Notice(format!("theme: {}", s.theme.name)));
             }
             "help" => s.push(Block::Notice(
-                "enter send · shift+enter / ctrl+j newline · esc stop · ctrl+c quit · pgup/pgdn or wheel scroll · end follow · ctrl+b sidebar · ctrl+p commands · ctrl+u clear line · ↑↓ history · !cmd runs a shell command yourself".into(),
+                "f2 next model · /models pick or learn a model · enter send · shift+enter / ctrl+j newline · esc stop · ctrl+c quit · pgup/pgdn or wheel scroll · end follow · ctrl+b sidebar · ctrl+p commands · ctrl+u clear line · ↑↓ history · !cmd runs a shell command yourself".into(),
             )),
             "exit" | "quit" | "q" => s.should_quit = true,
             other => s.push(Block::Error(format!("unknown command /{other}; try /help"))),
@@ -178,6 +331,10 @@ impl Controller {
             self.on_approval_key(key);
             return;
         }
+        if self.state.model_picker.is_some() {
+            self.on_picker_key(key);
+            return;
+        }
 
         let popup = self.state.popup_matches().len();
         match key.code {
@@ -201,6 +358,7 @@ impl Controller {
                 }
             }
             KeyCode::Char('b') if ctrl => self.state.sidebar = !self.state.sidebar,
+            KeyCode::F(2) => self.cycle_model(),
             KeyCode::Char('p') if ctrl => {
                 self.state.composer.set("/");
                 self.state.popup_index = 0;
@@ -373,13 +531,16 @@ pub async fn run(agent: Agent, chans: Channels, opts: TuiOptions) -> Result<()> 
     );
     let mut ui_rx = chans.ui_rx;
 
+    let mut state = AppState::new(opts.theme, opts.session);
+    state.model = opts.models.current();
     let mut ctl = Controller {
-        state: AppState::new(opts.theme, opts.session),
+        state,
         cmd_tx,
         ui_tx: chans.ui_tx,
         cancel,
         auto_edits: opts.auto_edits,
         root: opts.root,
+        models: opts.models,
     };
 
     let mut terminal = ratatui::init();
@@ -430,7 +591,7 @@ pub async fn run(agent: Agent, chans: Channels, opts: TuiOptions) -> Result<()> 
                     dirty = true;
                 }
                 Some(ev) = ui_rx.recv() => {
-                    ctl.state.apply(ev);
+                    ctl.on_event(ev);
                     dirty = true;
                 }
                 _ = tick.tick() => {
@@ -483,6 +644,7 @@ mod tests {
             cancel: Arc::new(Notify::new()),
             auto_edits: Arc::new(AtomicBool::new(false)),
             root: std::env::temp_dir(),
+            models: super::tests_support::test_models(),
         };
         (ctl, cmd_rx)
     }
@@ -606,6 +768,54 @@ mod tests {
         ] {
             assert!(s.contains(want), "missing {want:?} in\n{s}");
         }
+    }
+
+    fn learn(ctl: &mut Controller, name: &str, gpt: &str) {
+        ctl.slash(&format!("models learn {name}"));
+        assert_eq!(ctl.state.learning.as_deref(), Some(name));
+        ctl.on_event(UiEvent::Captured(
+            json!({"type": 4, "target": "chat", "arguments": [{
+                "source": "officeweb", "gptId": gpt, "message": {"author": "user", "text": "hi"}
+            }]}),
+        ));
+        assert!(ctl.state.learning.is_none());
+    }
+
+    #[tokio::test]
+    async fn learn_pick_and_cycle_models() {
+        let (mut ctl, _rx) = controller();
+        // Captures are ignored unless learning.
+        ctl.on_event(UiEvent::Captured(json!({})));
+        assert!(ctl.models.choices().len() == 1);
+
+        learn(&mut ctl, "quick", "q");
+        learn(&mut ctl, "gpt-6", "g6");
+        assert_eq!(ctl.models.choices().len(), 3);
+
+        type_text(&mut ctl, "/models");
+        ctl.on_key(key(KeyCode::Enter));
+        assert!(ctl.state.model_picker.is_some());
+        let s = screen(&mut ctl.state, 120, 30);
+        assert!(s.contains("copilot model"), "{s}");
+        assert!(s.contains("gpt-6"), "{s}");
+        ctl.on_key(key(KeyCode::Down));
+        ctl.on_key(key(KeyCode::Enter));
+        assert!(ctl.state.model_picker.is_none());
+        assert_eq!(ctl.state.model, "gpt-6");
+        assert_eq!(ctl.models.patch.read().unwrap()["gptId"], "g6");
+        let s = screen(&mut ctl.state, 120, 30);
+        assert!(s.contains("◆ gpt-6"), "{s}");
+
+        ctl.on_key(key(KeyCode::F(2)));
+        assert_eq!(ctl.state.model, "quick");
+        ctl.on_key(key(KeyCode::F(2)));
+        assert_eq!(ctl.state.model, "default");
+        assert!(ctl.models.patch.read().unwrap().is_empty());
+
+        ctl.slash("model nope");
+        assert!(matches!(ctl.state.blocks.last(), Some(Block::Error(_))));
+        ctl.slash("models forget quick");
+        assert_eq!(ctl.models.choices().len(), 2);
     }
 }
 
@@ -751,6 +961,27 @@ mod shots {
         .unwrap();
 
         let (mut ctl, _rx) = controller();
+        ctl.state.tokens = (1_210, 24_000);
+        ctl.state.token_secs_left = Some(41 * 60);
+        ctl.state.logged_in_as = Some("job@contoso.com".into());
+        for (name, gpt) in [("quick", "q"), ("think-deeper", "td"), ("gpt-6", "g6")] {
+            ctl.state.learning = Some(name.into());
+            ctl.on_event(UiEvent::Captured(
+                serde_json::json!({"type": 4, "target": "chat", "arguments": [{
+                    "source": "officeweb", "gptId": gpt, "message": {"author": "user", "text": "hi"}
+                }]}),
+            ));
+        }
+        ctl.state.blocks.clear();
+        ctl.slash("model think-deeper");
+        ctl.slash("models");
+        std::fs::write(
+            dir.join("5-models.html"),
+            html(&mut ctl.state, w, h, dark.0, dark.1),
+        )
+        .unwrap();
+
+        let (mut ctl, _rx) = controller();
         conversation(&mut ctl);
         ctl.state.busy_since = None;
         ctl.state.apply(UiEvent::ReplyEnd);
@@ -786,7 +1017,19 @@ mod tests_support {
             cancel: Arc::new(Notify::new()),
             auto_edits: Arc::new(AtomicBool::new(false)),
             root: std::env::temp_dir(),
+            models: test_models(),
         };
         (ctl, cmd_rx)
+    }
+
+    pub fn test_models() -> ModelControl {
+        ModelControl::new(
+            harness_substrate::ModelStore::load(
+                &std::env::temp_dir()
+                    .join(format!("m365-tui-{}", uuid::Uuid::new_v4()))
+                    .join("models.json"),
+            ),
+            vec![],
+        )
     }
 }

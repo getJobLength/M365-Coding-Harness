@@ -64,7 +64,8 @@ m365-coding-harness --cwd ~/code/app      # work in another repo
 m365-coding-harness --yes-edits           # apply edits without asking (commands still ask)
 m365-coding-harness --theme paper         # light theme (default: aurora)
 m365-coding-harness --plain               # simple line prompt instead of the full-screen UI
-m365-coding-harness status | logout | config
+m365-coding-harness -m gpt-6              # pick a model (see "Switching models")
+m365-coding-harness status | logout | config | models
 ```
 
 Put project rules in an `AGENTS.md` at the repo root; it is included in every request.
@@ -85,7 +86,8 @@ result, and every edit opens as a diff card you answer with one key.
 | `shift+enter`, `alt+enter`, `ctrl+j` | new line |
 | `esc` | stop Copilot (or close the command list) |
 | `ctrl+c` | stop, clear the input, or quit when empty |
-| `ctrl+p` or `/` | commands: `/new`, `/clear`, `/tokens`, `/status`, `/sidebar`, `/theme`, `/help`, `/exit` |
+| `ctrl+p` or `/` | commands: `/new`, `/clear`, `/models`, `/tokens`, `/status`, `/sidebar`, `/theme`, `/help`, `/exit` |
+| `f2` | switch to the next model |
 | `!command` | run a shell command yourself; the output stays out of Copilot's context |
 | `ctrl+b` | toggle the sidebar |
 | `pgup` / `pgdn`, mouse wheel, `end` | scroll, then jump back to the latest output |
@@ -107,6 +109,41 @@ Mouse scrolling captures the mouse. To select text, hold `⌥ Option` (iTerm2) o
 | `git_status`, `git_diff` | Read-only git | no |
 
 Paths are confined to the repository, including through symlinks.
+
+## Switching models
+
+M365 Copilot offers different models per tenant (for example Auto, Quick response, Think deeper, a GPT model,
+and Claude when your admin has enabled it). Microsoft does not document how the web app tells Copilot which one
+to use, and it changes often, so the harness **learns** models from your browser instead of hard-coding them:
+
+1. Install the userscript (version 0.2 or later) and keep it paired.
+2. Run `m365-coding-harness models learn gpt-6` (or type `/models learn gpt-6` in the app).
+3. In the Copilot web app, pick that model in its model picker and send any message.
+4. Repeat for at least one more model. With two or more learned, the fields that differ between them
+   become the switch the harness sends.
+
+The userscript deletes your message text before sending the request to 127.0.0.1, and the harness drops ids
+and timestamps as well; only the request settings are stored, in `models.json` next to the config.
+
+| Where | How |
+| --- | --- |
+| Full-screen UI | `/models` opens the picker (`↑↓`, `enter`, `l` to learn a new one), `f2` cycles, `/model <name>` |
+| CLI | `models` lists, `models use <name>`, `models forget <name>`, `--model <name>` / `-m` for one run |
+| Line prompt | `/model` lists, `/model <name>` switches |
+
+The current model shows in the status bar and the sidebar, and is remembered for the next session. `default`
+sends no override, so Copilot uses whatever it would pick. You can also write a model by hand:
+
+```toml
+model = "think-deeper"        # starting model when none was picked yet
+
+[[models]]
+name = "think-deeper"
+description = "reasoning mode"
+patch = { optionsSets = ["deep_reasoning"] }   # merged into each chat request; field names are examples
+```
+
+![Model picker](docs/screenshots/5-models.png)
 
 ## How it saves context
 

@@ -33,6 +33,8 @@ pub enum UiEvent {
         output: String,
         ok: bool,
     },
+    /// A chat request copied by the userscript (for learning a model).
+    Captured(serde_json::Value),
 }
 
 #[derive(Debug)]

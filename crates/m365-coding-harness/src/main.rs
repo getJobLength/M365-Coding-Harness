@@ -1,6 +1,7 @@
 //! m365-coding-harness: a terminal coding agent on top of Microsoft 365 Copilot.
 
 mod config;
+mod models;
 mod tui;
 mod ui;
 
@@ -14,11 +15,13 @@ use clap::{Parser, Subcommand};
 use harness_core::prompt::{PromptInputs, system_prompt};
 use harness_core::{Agent, AgentEvents, ToolContext};
 use harness_substrate::{
-    Credentials, ListenerConfig, SecretStore, SubstrateBackend, serve_token_listener,
+    Credentials, ListenerConfig, ListenerHooks, ModelStore, SecretStore, SubstrateBackend,
+    serve_token_listener,
 };
 use rustyline::error::ReadlineError;
 
 use crate::config::{Config, Paths};
+use crate::models::ModelControl;
 use crate::ui::{Printer, TerminalApprover};
 
 const SERVICE: &str = "m365-coding-harness";
@@ -49,6 +52,9 @@ struct Cli {
     /// Colour theme for the full-screen UI (aurora, paper).
     #[arg(long, global = true)]
     theme: Option<String>,
+    /// Model to use (see `models`); remembered for next time.
+    #[arg(long, short = 'm', global = true)]
+    model: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -73,6 +79,26 @@ enum Command {
     Chat,
     /// Print the config file path and effective settings.
     Config,
+    /// List, learn, pick or forget Copilot models.
+    Models {
+        #[command(subcommand)]
+        action: Option<ModelsAction>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModelsAction {
+    /// List the models you can pick (default).
+    List,
+    /// Learn a model: pick it in the Copilot web app and send a message.
+    Learn {
+        /// Name to save it under, e.g. "gpt-6" or "think-deeper".
+        name: String,
+    },
+    /// Use this model from now on.
+    Use { name: String },
+    /// Remove a learned model.
+    Forget { name: String },
 }
 
 struct App {
@@ -80,6 +106,7 @@ struct App {
     config: Config,
     store: Arc<SecretStore>,
     creds: Arc<RwLock<Option<Credentials>>>,
+    models: ModelControl,
 }
 
 impl App {
@@ -95,11 +122,16 @@ impl App {
                 None
             }
         };
+        let models = ModelControl::new(
+            ModelStore::load(&paths.models_file()),
+            config.models.clone(),
+        );
         Ok(Self {
             paths,
             config,
             store,
             creds: Arc::new(RwLock::new(creds)),
+            models,
         })
     }
 
@@ -123,8 +155,13 @@ impl App {
         }
     }
 
-    /// Background listener that keeps the token fresh while the userscript runs.
-    fn spawn_renewal_listener(&self) {
+    /// Background listener that keeps the token fresh while the userscript
+    /// runs, and forwards captured requests (for learning models).
+    fn spawn_renewal_listener(
+        &self,
+        on_capture: impl Fn(serde_json::Value) + Send + Sync + 'static,
+        on_error: impl FnOnce(String) + Send + 'static,
+    ) {
         let Ok(Some(key)) = self.pairing_key(false) else {
             return;
         };
@@ -137,15 +174,20 @@ impl App {
                     port,
                     pairing_key: key,
                 },
-                move |c| {
-                    let _ = App::save_creds(&store, &c);
-                    *creds.write().unwrap() = Some(c);
-                },
+                ListenerHooks::new(
+                    move |c| {
+                        let _ = App::save_creds(&store, &c);
+                        *creds.write().unwrap() = Some(c);
+                    },
+                    on_capture,
+                ),
                 std::future::pending(),
             )
             .await;
             if let Err(e) = result {
-                eprintln!("note: token renewal listener not started on port {port}: {e}");
+                on_error(format!(
+                    "token renewal listener not started on port {port}: {e}"
+                ));
             }
         });
     }
@@ -173,9 +215,9 @@ async fn login(app: &App, listen: bool) -> Result<()> {
                 port,
                 pairing_key: key,
             },
-            move |c| {
+            ListenerHooks::creds_only(move |c| {
                 let _ = tx.send(c);
-            },
+            }),
             async move {
                 let _ = stop_rx.await;
             },
@@ -267,8 +309,9 @@ fn build_agent(
     if app.creds.read().unwrap().is_none() {
         bail!("not logged in; run `m365-coding-harness login` first");
     }
-    let backend =
-        SubstrateBackend::new(app.creds.clone(), app.config.substrate.clone()).with_trace(trace);
+    let backend = SubstrateBackend::new(app.creds.clone(), app.config.substrate.clone())
+        .with_trace(trace)
+        .with_model_patch(app.models.patch.clone());
     let tools = harness_tools::default_registry();
     let ctx = ToolContext {
         root: root.to_path_buf(),
@@ -351,7 +394,16 @@ async fn chat_tui(app: &App, root: &Path, cli: &Cli) -> Result<()> {
     ));
     let auto_edits = approver.auto_edits.clone();
     let agent = build_agent(app, root, approver, cli.trace_frames.clone())?;
-    app.spawn_renewal_listener();
+    let capture_tx = chans.ui_tx.clone();
+    let error_tx = chans.ui_tx.clone();
+    app.spawn_renewal_listener(
+        move |v| {
+            let _ = capture_tx.send(tui::UiEvent::Captured(v));
+        },
+        move |e| {
+            let _ = error_tx.send(tui::UiEvent::Notice(e));
+        },
+    );
     let opts = tui::TuiOptions {
         theme,
         session: tui::session_for(root),
@@ -359,6 +411,7 @@ async fn chat_tui(app: &App, root: &Path, cli: &Cli) -> Result<()> {
         auto_edits,
         creds: app.creds.clone(),
         root: root.to_path_buf(),
+        models: app.models.clone(),
     };
     tui::run(agent, chans, opts).await
 }
@@ -368,7 +421,7 @@ async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -
         yes_edits || app.config.auto_approve_edits,
     ));
     let mut agent = build_agent(app, root, approver, trace)?;
-    app.spawn_renewal_listener();
+    app.spawn_renewal_listener(|_| {}, |e| eprintln!("warning: {e}"));
     let session_file = new_session_file(app);
     let mut printer = Printer::new();
     let mut rl = rustyline::DefaultEditor::new()?;
@@ -394,7 +447,15 @@ async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -
         match input {
             "/exit" | "/quit" => break,
             "/help" => {
-                printer.line("/reset   start a fresh conversation\n/tokens  show context use\n/status  show token expiry\n/exit    quit");
+                printer.line("/reset          start a fresh conversation\n/tokens         show context use\n/status         show token expiry\n/model [name]   show or switch the model\n/exit           quit");
+                continue;
+            }
+            "/model" | "/models" => {
+                let cur = app.models.current();
+                for c in app.models.choices() {
+                    let mark = if c.name == cur { "●" } else { " " };
+                    printer.line(&format!("{mark} {:<16} {}", c.name, c.description));
+                }
                 continue;
             }
             "/reset" => {
@@ -420,6 +481,16 @@ async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -
             }
             _ => {}
         }
+        if let Some(name) = input
+            .strip_prefix("/model ")
+            .or_else(|| input.strip_prefix("/models use "))
+        {
+            match app.models.select(name, true) {
+                Ok(c) => printer.on_notice(&format!("model: {}", c.name)),
+                Err(e) => printer.on_notice(&e),
+            }
+            continue;
+        }
         run_once(&mut agent, input, &mut printer).await;
         save_session(&session_file, &agent);
     }
@@ -428,6 +499,89 @@ async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -
     }
     let _ = rl.save_history(&history);
     Ok(())
+}
+
+async fn models_cmd(app: &App, action: ModelsAction) -> Result<()> {
+    match action {
+        ModelsAction::List => {
+            let cur = app
+                .models
+                .init(None, &app.config.model)
+                .map_err(anyhow::Error::msg)?;
+            for c in app.models.choices() {
+                let mark = if c.name == cur { "●" } else { " " };
+                println!("{mark} {:<18} {}", c.name, c.description);
+            }
+            let learned = app.models.choices().iter().filter(|c| c.learned).count();
+            if learned < 2 {
+                println!(
+                    "\nLearn models with `m365-coding-harness models learn <name>`; learn at least two so they can be told apart."
+                );
+            }
+            Ok(())
+        }
+        ModelsAction::Use { name } => {
+            let c = app.models.select(&name, true).map_err(anyhow::Error::msg)?;
+            println!("Using {} from now on ({}).", c.name, c.description);
+            Ok(())
+        }
+        ModelsAction::Forget { name } => {
+            app.models.forget(&name).map_err(anyhow::Error::msg)?;
+            println!("Forgot {name}.");
+            Ok(())
+        }
+        ModelsAction::Learn { name } => {
+            harness_substrate::models::normalize_name(&name).map_err(anyhow::Error::msg)?;
+            let key = app.pairing_key(true)?.expect("created");
+            let port = app.config.listener_port;
+            println!("Learning `{name}`. In the Copilot web app (with the userscript running):");
+            println!("  1. pick that model in the model picker");
+            println!("  2. send any message");
+            println!("Only the request settings are kept, never your message text.");
+            println!("Waiting on http://127.0.0.1:{port} … (pairing key {key})");
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+            let creds = app.creds.clone();
+            let store = app.store.clone();
+            let server = tokio::spawn(serve_token_listener(
+                ListenerConfig {
+                    port,
+                    pairing_key: key,
+                },
+                ListenerHooks::new(
+                    move |c| {
+                        let _ = App::save_creds(&store, &c);
+                        *creds.write().unwrap() = Some(c);
+                    },
+                    move |v| {
+                        let _ = tx.send(v);
+                    },
+                ),
+                async move {
+                    let _ = stop_rx.await;
+                },
+            ));
+            let got = tokio::time::timeout(Duration::from_secs(600), rx.recv()).await;
+            let _ = stop_tx.send(());
+            server.await??;
+            let captured = got
+                .context("timed out after 10 minutes without a captured request")?
+                .context("listener stopped")?;
+            let (saved, n) = app
+                .models
+                .learn(&name, &captured)
+                .map_err(anyhow::Error::msg)?;
+            println!("Learned `{saved}` ({n} models learned).");
+            if n < 2 {
+                println!(
+                    "Learn one more model so the harness can see which fields pick the model."
+                );
+            } else if let Some(c) = app.models.choices().into_iter().find(|c| c.name == saved) {
+                println!("{}", c.description);
+            }
+            Ok(())
+        }
+    }
 }
 
 #[tokio::main]
@@ -448,6 +602,11 @@ async fn main() -> Result<()> {
     .context("cannot open the working directory")?;
 
     let command = cli.command.take().unwrap_or(Command::Chat);
+    if !matches!(command, Command::Models { .. }) {
+        app.models
+            .init(cli.model.as_deref(), &app.config.model)
+            .map_err(anyhow::Error::msg)?;
+    }
     match command {
         Command::Login { listen } => login(&app, listen).await,
         Command::Status => status(&app),
@@ -479,6 +638,7 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Models { action } => models_cmd(&app, action.unwrap_or(ModelsAction::List)).await,
         Command::Chat => {
             if !cli.plain && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
                 chat_tui(&app, &root, &cli).await

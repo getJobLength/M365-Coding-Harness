@@ -55,10 +55,14 @@ impl Default for SubstrateOptions {
 
 pub type SharedCreds = Arc<RwLock<Option<Credentials>>>;
 
+/// Fields merged into every chat invocation to pick a model; empty = Copilot's default.
+pub type SharedModelPatch = Arc<RwLock<Map<String, Value>>>;
+
 pub struct SubstrateBackend {
     creds: SharedCreds,
     options: SubstrateOptions,
     trace_path: Option<PathBuf>,
+    model_patch: SharedModelPatch,
 }
 
 impl SubstrateBackend {
@@ -67,7 +71,14 @@ impl SubstrateBackend {
             creds,
             options,
             trace_path: None,
+            model_patch: Arc::default(),
         }
+    }
+
+    /// Share a model patch that the UI can switch between turns.
+    pub fn with_model_patch(mut self, patch: SharedModelPatch) -> Self {
+        self.model_patch = patch;
+        self
     }
 
     /// Append every frame (never the URL or token) to this file.
@@ -99,6 +110,7 @@ impl SubstrateBackend {
             for (k, v) in &self.options.extra_arguments {
                 map.insert(k.clone(), v.clone());
             }
+            crate::models::deep_merge(map, &self.model_patch.read().unwrap());
         }
         json!({"arguments": [arg], "invocationId": "0", "target": "chat", "type": 4})
     }
@@ -460,6 +472,23 @@ mod tests {
                 .unwrap()
                 .contains("fix bug")
         );
+    }
+
+    #[tokio::test]
+    async fn applies_model_patch() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let patch: SharedModelPatch = Arc::default();
+        let backend = backend_for(&listener).await.with_model_patch(patch.clone());
+        patch
+            .write()
+            .unwrap()
+            .insert("gptId".into(), json!("think-deeper"));
+        let hub = tokio::spawn(fake_hub(listener, "Success"));
+        let mut sink = |_: &str| {};
+        backend.complete(&req(), &mut sink).await.unwrap();
+        let invocation = hub.await.unwrap();
+        assert_eq!(invocation["arguments"][0]["gptId"], "think-deeper");
+        assert_eq!(invocation["arguments"][0]["source"], "officeweb");
     }
 
     #[tokio::test]

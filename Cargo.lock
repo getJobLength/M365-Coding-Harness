@@ -872,6 +872,7 @@ dependencies = [
  "futures-util",
  "harness-core",
  "keyring",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

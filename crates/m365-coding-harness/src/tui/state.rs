@@ -48,6 +48,18 @@ pub struct PendingApproval {
     pub reason: Option<String>,
 }
 
+/// One row of the model picker.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelRow {
+    pub name: String,
+    pub description: String,
+}
+
+pub struct ModelPicker {
+    pub rows: Vec<ModelRow>,
+    pub index: usize,
+}
+
 pub struct Session {
     pub repo: String,
     pub branch: Option<String>,
@@ -75,6 +87,10 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "/status",
         help: "show login and token expiry",
+    },
+    SlashCommand {
+        name: "/models",
+        help: "pick, learn or forget a Copilot model",
     },
     SlashCommand {
         name: "/sidebar",
@@ -113,6 +129,11 @@ pub struct AppState {
     pub history_pos: Option<usize>,
     pub tick: u64,
     pub should_quit: bool,
+    /// Name of the model used for the next request.
+    pub model: String,
+    pub model_picker: Option<ModelPicker>,
+    /// Some(name) while waiting for a captured request to learn `name`.
+    pub learning: Option<String>,
     filter: StreamFilter,
 }
 
@@ -136,6 +157,9 @@ impl AppState {
             history_pos: None,
             tick: 0,
             should_quit: false,
+            model: harness_substrate::DEFAULT_MODEL.into(),
+            model_picker: None,
+            learning: None,
             filter: StreamFilter::default(),
         }
     }
@@ -147,7 +171,11 @@ impl AppState {
     /// Commands matching the composer while it holds a bare `/word`.
     pub fn popup_matches(&self) -> Vec<&'static SlashCommand> {
         let t = self.composer.text();
-        if !t.starts_with('/') || t.contains(char::is_whitespace) || self.approval.is_some() {
+        if !t.starts_with('/')
+            || t.contains(char::is_whitespace)
+            || self.approval.is_some()
+            || self.model_picker.is_some()
+        {
             return Vec::new();
         }
         COMMANDS.iter().filter(|c| c.name.starts_with(t)).collect()
@@ -212,6 +240,8 @@ impl AppState {
                 }
             }
             UiEvent::Notice(n) => self.blocks.push(Block::Notice(n)),
+            // Handled by the controller, which owns the model store.
+            UiEvent::Captured(_) => {}
             UiEvent::Approval(request, reply) => {
                 self.approval = Some(PendingApproval {
                     request,
