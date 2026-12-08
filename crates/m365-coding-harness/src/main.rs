@@ -659,7 +659,7 @@ async fn chat(
         match input {
             "/exit" | "/quit" => break,
             "/help" => {
-                printer.line("/reset          start a fresh conversation\n/resume [id]    list sessions, or continue one\n/tokens         show context use\n/status         show token expiry\n/model [name]   show or switch the model\n/exit           quit");
+                printer.line("/reset          start a fresh conversation\n/resume [id]    list sessions, or continue one\n/undo           put back the files the last request changed\n/diff           show everything changed this session\n/tokens         show context use\n/status         show token expiry\n/model [name]   show or switch the model\n/exit           quit");
                 continue;
             }
             "/model" | "/models" => {
