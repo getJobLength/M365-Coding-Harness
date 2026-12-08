@@ -18,6 +18,9 @@ pub struct Config {
     pub agents_md_max_chars: usize,
     pub listener_port: u16,
     pub auto_approve_edits: bool,
+    /// Keep the token in the macOS Keychain instead of an owner-only file.
+    /// macOS asks for the Keychain password after every reinstall.
+    pub use_keychain: bool,
     pub read_max_lines: usize,
     pub max_output_bytes: usize,
     pub shell_timeout_secs: u64,
@@ -43,6 +46,7 @@ impl Default for Config {
             agents_md_max_chars: 4_000,
             listener_port: 51828,
             auto_approve_edits: false,
+            use_keychain: false,
             read_max_lines: limits.read_max_lines,
             max_output_bytes: limits.max_output_bytes,
             shell_timeout_secs: limits.shell_timeout_secs,
