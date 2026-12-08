@@ -21,6 +21,8 @@ pub struct Config {
     pub read_max_lines: usize,
     pub max_output_bytes: usize,
     pub shell_timeout_secs: u64,
+    /// Full-screen UI theme: "aurora" (dark) or "paper" (light).
+    pub theme: String,
     pub substrate: SubstrateOptions,
 }
 
@@ -40,6 +42,7 @@ impl Default for Config {
             read_max_lines: limits.read_max_lines,
             max_output_bytes: limits.max_output_bytes,
             shell_timeout_secs: limits.shell_timeout_secs,
+            theme: "aurora".into(),
             substrate: SubstrateOptions::default(),
         }
     }

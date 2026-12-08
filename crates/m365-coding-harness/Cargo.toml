@@ -21,6 +21,11 @@ uuid.workspace = true
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 rustyline = "19"
+ratatui = "0.30"
+crossterm = { version = "0.29", features = ["event-stream"] }
+futures-util = "0.3"
+textwrap = "0.16"
+unicode-width = "0.2"
 toml = "1"
 url = "2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -1,6 +1,7 @@
 //! m365-coding-harness: a terminal coding agent on top of Microsoft 365 Copilot.
 
 mod config;
+mod tui;
 mod ui;
 
 use std::io::{IsTerminal, Read};
@@ -42,6 +43,12 @@ struct Cli {
     /// Append raw ChatHub frames to this file (for protocol debugging).
     #[arg(long, global = true)]
     trace_frames: Option<PathBuf>,
+    /// Use the simple line-based prompt instead of the full-screen UI.
+    #[arg(long, global = true)]
+    plain: bool,
+    /// Colour theme for the full-screen UI (aurora, paper).
+    #[arg(long, global = true)]
+    theme: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -251,16 +258,18 @@ fn status(app: &App) -> Result<()> {
     Ok(())
 }
 
-fn build_agent(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -> Result<Agent> {
+fn build_agent(
+    app: &App,
+    root: &Path,
+    approver: Arc<dyn harness_core::Approver>,
+    trace: Option<PathBuf>,
+) -> Result<Agent> {
     if app.creds.read().unwrap().is_none() {
         bail!("not logged in; run `m365-coding-harness login` first");
     }
     let backend =
         SubstrateBackend::new(app.creds.clone(), app.config.substrate.clone()).with_trace(trace);
     let tools = harness_tools::default_registry();
-    let approver = Arc::new(TerminalApprover::new(
-        yes_edits || app.config.auto_approve_edits,
-    ));
     let ctx = ToolContext {
         root: root.to_path_buf(),
         approver,
@@ -291,7 +300,7 @@ fn build_agent(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) 
     ))
 }
 
-fn save_session(path: &Path, agent: &Agent) {
+pub(crate) fn save_session(path: &Path, agent: &Agent) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -323,13 +332,44 @@ async fn run_once(agent: &mut Agent, task: &str, printer: &mut Printer) -> bool 
     }
 }
 
-async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -> Result<()> {
-    let mut agent = build_agent(app, root, yes_edits, trace)?;
-    app.spawn_renewal_listener();
-    let session_file = app
-        .paths
+fn new_session_file(app: &App) -> PathBuf {
+    app.paths
         .sessions_dir()
-        .join(format!("{}.jsonl", harness_substrate::creds::now_secs()));
+        .join(format!("{}.jsonl", harness_substrate::creds::now_secs()))
+}
+
+async fn chat_tui(app: &App, root: &Path, cli: &Cli) -> Result<()> {
+    let theme_name = cli
+        .theme
+        .clone()
+        .unwrap_or_else(|| app.config.theme.clone());
+    let theme = tui::theme::by_name(&theme_name).unwrap_or(tui::theme::AURORA);
+    let chans = tui::channels();
+    let approver = Arc::new(tui::ChannelApprover::new(
+        chans.ui_tx.clone(),
+        cli.yes_edits || app.config.auto_approve_edits,
+    ));
+    let auto_edits = approver.auto_edits.clone();
+    let agent = build_agent(app, root, approver, cli.trace_frames.clone())?;
+    app.spawn_renewal_listener();
+    let opts = tui::TuiOptions {
+        theme,
+        session: tui::session_for(root),
+        session_file: new_session_file(app),
+        auto_edits,
+        creds: app.creds.clone(),
+        root: root.to_path_buf(),
+    };
+    tui::run(agent, chans, opts).await
+}
+
+async fn chat(app: &App, root: &Path, yes_edits: bool, trace: Option<PathBuf>) -> Result<()> {
+    let approver = Arc::new(TerminalApprover::new(
+        yes_edits || app.config.auto_approve_edits,
+    ));
+    let mut agent = build_agent(app, root, approver, trace)?;
+    app.spawn_renewal_listener();
+    let session_file = new_session_file(app);
     let mut printer = Printer::new();
     let mut rl = rustyline::DefaultEditor::new()?;
     let history = app.paths.history_file();
@@ -398,7 +438,7 @@ async fn main() -> Result<()> {
             .with_writer(std::io::stderr)
             .init();
     }
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     let app = App::load()?;
     let root = match &cli.cwd {
         Some(p) => p.clone(),
@@ -407,7 +447,8 @@ async fn main() -> Result<()> {
     .canonicalize()
     .context("cannot open the working directory")?;
 
-    match cli.command.unwrap_or(Command::Chat) {
+    let command = cli.command.take().unwrap_or(Command::Chat);
+    match command {
         Command::Login { listen } => login(&app, listen).await,
         Command::Status => status(&app),
         Command::Logout => {
@@ -422,7 +463,10 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Run { prompt } => {
-            let mut agent = build_agent(&app, &root, cli.yes_edits, cli.trace_frames)?;
+            let approver = Arc::new(TerminalApprover::new(
+                cli.yes_edits || app.config.auto_approve_edits,
+            ));
+            let mut agent = build_agent(&app, &root, approver, cli.trace_frames.clone())?;
             let mut printer = Printer::new();
             let ok = run_once(&mut agent, &prompt.join(" "), &mut printer).await;
             let file = app
@@ -435,6 +479,12 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Chat => chat(&app, &root, cli.yes_edits, cli.trace_frames).await,
+        Command::Chat => {
+            if !cli.plain && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
+                chat_tui(&app, &root, &cli).await
+            } else {
+                chat(&app, &root, cli.yes_edits, cli.trace_frames.clone()).await
+            }
+        }
     }
 }
