@@ -24,7 +24,7 @@ open with the userscript and send a message there now and then.
 
 **Plan.** `login --browser` opens Edge or Chrome with a separate profile that belongs to the harness. You sign
 in once (answer **Yes** to "Stay signed in?"). From then on, shortly before the token runs out, the harness
-starts that browser headless in the background, opens the Copilot web app, and takes the fresh token from the
+starts that browser in the background (window off screen), opens the Copilot web app, and takes the fresh token from the
 web app's own sign-in traffic over the Chrome DevTools Protocol. No tab to keep open, no copying.
 
 - Works with Edge, which every Windows PC has, and with Chrome; the browser can be set in the config.

@@ -198,7 +198,7 @@ impl App {
     }
 
     /// Before a session: if the token is missing or about to expire and the
-    /// browser is set up, refresh it now (headless, up to `timeout_secs`).
+    /// browser is set up, refresh it now (in the background, up to `timeout_secs`).
     async fn ensure_fresh(&self) {
         if !self.browser_refresh_ready() {
             return;
@@ -354,7 +354,7 @@ async fn login_browser(app: &App) -> Result<()> {
         describe_expiry(&creds),
         app.store.backend_name()
     );
-    println!("Checking that a refresh works without a window…");
+    println!("Checking that a background refresh works…");
     match app.refresh_with_browser(false).await {
         Ok(_) => {
             println!("It does. The harness now refreshes the token by itself before it runs out.")
@@ -362,8 +362,7 @@ async fn login_browser(app: &App) -> Result<()> {
         Err(e) => {
             println!("The background refresh did not work: {e}");
             println!(
-                "Try `headless = false` under [browser] in {} (a window then flashes up for each refresh), and run `m365-coding-harness refresh` to test.",
-                app.paths.config_file.display()
+                "Run `m365-coding-harness refresh` to try again; until it works, the token lasts about an hour as before."
             );
         }
     }

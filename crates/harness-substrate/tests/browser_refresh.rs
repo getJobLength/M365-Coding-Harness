@@ -64,6 +64,8 @@ async fn captures_substrate_token_from_real_browser() {
     let profile = tempfile::tempdir().unwrap();
     let mut opts = BrowserOptions::new(profile.path().join("p"));
     opts.browser = Some(exe);
+    // No display in CI or containers.
+    opts.headless = true;
     opts.start_url = format!("http://{addr}/chat");
     opts.timeout = Duration::from_secs(20);
 

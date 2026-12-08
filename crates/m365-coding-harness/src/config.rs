@@ -37,7 +37,8 @@ pub struct Config {
 }
 
 /// `[browser]`: after `login --browser`, the harness refreshes the token by
-/// opening the Copilot web app in its own headless Edge or Chrome profile.
+/// opening the Copilot web app in its own Edge or Chrome profile, in a window
+/// placed off screen.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BrowserConfig {
@@ -45,7 +46,8 @@ pub struct BrowserConfig {
     pub auto_refresh: bool,
     /// Browser executable; Edge, then Chrome, is found automatically.
     pub path: Option<PathBuf>,
-    /// Refresh without a window. Set to false if refreshes keep failing.
+    /// Refresh headless instead of in a window placed off screen. Some
+    /// tenants send headless browsers back to sign-in (then it retries off screen).
     pub headless: bool,
     pub start_url: String,
     /// Refresh when the token has fewer seconds than this left.

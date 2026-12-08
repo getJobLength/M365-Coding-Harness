@@ -1,7 +1,8 @@
 //! Keep the Copilot token fresh with a browser the harness drives itself.
 //!
 //! `login --browser` starts Edge or Chrome with a profile of its own and lets
-//! you sign in once. Later refreshes start the same profile headless, open the
+//! you sign in once. Later refreshes start the same profile in a window placed
+//! off screen (or headless, where the tenant allows it), open the
 //! Copilot web app and read the access token from the web app's own sign-in
 //! traffic over the Chrome DevTools Protocol (CDP): the response of the
 //! `/oauth2/v2.0/token` request whose token is meant for Substrate, or the
@@ -37,7 +38,9 @@ pub struct BrowserOptions {
     /// The harness's own browser profile (`--user-data-dir`).
     pub profile_dir: PathBuf,
     pub start_url: String,
-    /// Run without a window. Interactive sign-in always shows one.
+    /// Refresh with a headless browser instead of a window placed off screen.
+    /// Some tenants send headless browsers back to sign-in; a failed headless
+    /// refresh is retried off screen. Interactive sign-in always shows a window.
     pub headless: bool,
     /// How long to wait for a token.
     pub timeout: Duration,
@@ -57,7 +60,7 @@ impl BrowserOptions {
             browser: None,
             profile_dir,
             start_url: DEFAULT_START_URL.into(),
-            headless: true,
+            headless: false,
             timeout: Duration::from_secs(90),
             clear_site_storage: true,
             token_url_contains: "/oauth2/v2.0/token".into(),
@@ -179,9 +182,37 @@ pub async fn fetch_token(
     interactive: bool,
 ) -> Result<Captured, BrowserError> {
     let exe = find_browser(opts.browser.as_deref()).ok_or(BrowserError::NoBrowser)?;
-    let headless = opts.headless && !interactive;
-    let mut browser = launch(&exe, &opts.profile_dir, headless).await?;
-    let result = drive(&mut browser.cdp, opts, headless, interactive).await;
+    let mode = if interactive {
+        Mode::Visible
+    } else if opts.headless {
+        Mode::Headless
+    } else {
+        Mode::OffScreen
+    };
+    let result = attempt(&exe, opts, mode, interactive).await;
+    if mode == Mode::Headless && matches!(result, Err(BrowserError::SignInNeeded)) {
+        tracing::info!("headless refresh was sent to sign-in; retrying off screen");
+        return attempt(&exe, opts, Mode::OffScreen, false).await;
+    }
+    result
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Visible,
+    /// A normal window, placed where you cannot see it.
+    OffScreen,
+    Headless,
+}
+
+async fn attempt(
+    exe: &Path,
+    opts: &BrowserOptions,
+    mode: Mode,
+    interactive: bool,
+) -> Result<Captured, BrowserError> {
+    let mut browser = launch(exe, &opts.profile_dir, mode).await?;
+    let result = drive(&mut browser.cdp, opts, mode == Mode::Headless, interactive).await;
     browser.close().await;
     result
 }
@@ -203,7 +234,7 @@ impl Browser {
     }
 }
 
-async fn launch(exe: &Path, profile: &Path, headless: bool) -> Result<Browser, BrowserError> {
+async fn launch(exe: &Path, profile: &Path, mode: Mode) -> Result<Browser, BrowserError> {
     std::fs::create_dir_all(profile)
         .map_err(|e| BrowserError::Launch(format!("{}: {e}", profile.display())))?;
     let port_file = profile.join("DevToolsActivePort");
@@ -216,8 +247,18 @@ async fn launch(exe: &Path, profile: &Path, headless: bool) -> Result<Browser, B
         .arg("--no-default-browser-check")
         .arg("--disable-features=Translate,msEdgeSidebarV2")
         .arg("--window-size=1200,900");
-    if headless {
-        cmd.arg("--headless=new");
+    match mode {
+        Mode::Headless => {
+            cmd.arg("--headless=new");
+        }
+        Mode::OffScreen => {
+            // Not minimised: a minimised window may throttle the page.
+            cmd.arg("--window-position=-32000,-32000")
+                .arg("--disable-background-timer-throttling")
+                .arg("--disable-renderer-backgrounding")
+                .arg("--disable-backgrounding-occluded-windows");
+        }
+        Mode::Visible => {}
     }
     if std::env::var_os("M365_HARNESS_BROWSER_NO_SANDBOX").is_some() {
         // For containers that run as root; never needed on a desktop.

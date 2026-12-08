@@ -60,21 +60,22 @@ m365-coding-harness login --browser
 Edge (or Chrome) opens with a profile that belongs to the harness. Sign in to Microsoft 365 and answer
 **Yes** to "Stay signed in?". The window closes by itself once Copilot has loaded, and the harness checks
 that it can refresh without a window. From then on, about 10 minutes before the token runs out, it starts
-that browser headless in the background, opens the Copilot web app, and takes the fresh token from the
+that browser in the background with its window off screen, opens the Copilot web app, and takes the fresh token from the
 web app's own sign-in traffic (over the Chrome DevTools Protocol). Nothing to keep open, nothing to copy.
 
 - `m365-coding-harness refresh` gets a new token right away; `status` shows whether refresh is set up.
 - If Microsoft asks you to sign in again (new password, a policy change), the harness says so; run
   `login --browser` again.
-- If background refreshes fail on your device, set `headless = false` under `[browser]` in the config;
-  a browser window then flashes up briefly for each refresh.
+- You may see an Edge icon in the taskbar for a few seconds during a refresh; that is the harness's window.
+- `headless = true` refreshes with no window at all. Some tenants (ru.nl, for one) send a headless browser back
+  to sign-in; the harness then retries with the off-screen window.
 - The profile lives next to the token (`browser-profile` in the data folder) and `logout` deletes it.
 
 ```toml
 [browser]
 auto_refresh = true          # refresh in the background once `login --browser` has run
 # path = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"  # found automatically
-headless = true
+headless = false             # true: no window at all, if your tenant allows it
 refresh_before_secs = 600
 timeout_secs = 90
 ```
