@@ -57,12 +57,15 @@ pub type SharedCreds = Arc<RwLock<Option<Credentials>>>;
 
 /// Fields merged into every chat invocation to pick a model; empty = Copilot's default.
 pub type SharedModelPatch = Arc<RwLock<Map<String, Value>>>;
+/// A captured web-app request whose fields the harness reuses.
+pub type SharedTemplate = Arc<RwLock<Option<Map<String, Value>>>>;
 
 pub struct SubstrateBackend {
     creds: SharedCreds,
     options: SubstrateOptions,
     trace_path: Option<PathBuf>,
     model_patch: SharedModelPatch,
+    template: SharedTemplate,
 }
 
 /// rustls needs a process-wide crypto provider before the first TLS
@@ -82,12 +85,19 @@ impl SubstrateBackend {
             options,
             trace_path: None,
             model_patch: Arc::default(),
+            template: Arc::default(),
         }
     }
 
     /// Share a model patch that the UI can switch between turns.
     pub fn with_model_patch(mut self, patch: SharedModelPatch) -> Self {
         self.model_patch = patch;
+        self
+    }
+
+    /// Base requests on a captured web-app request.
+    pub fn with_template(mut self, template: SharedTemplate) -> Self {
+        self.template = template;
         self
     }
 
@@ -99,6 +109,39 @@ impl SubstrateBackend {
 
     fn invocation(&self, text: &str) -> Value {
         let request_id = uuid::Uuid::new_v4().to_string();
+        if let Some(template) = self.template.read().unwrap().clone() {
+            let mut map = template;
+            map.insert("isStartOfSession".into(), json!(true));
+            map.insert("requestId".into(), json!(request_id));
+            map.insert("traceId".into(), json!(request_id.replace('-', "")));
+            map.insert(
+                "conversationId".into(),
+                json!(uuid::Uuid::new_v4().to_string()),
+            );
+            let mut message = match map.remove("message") {
+                Some(Value::Object(m)) => m,
+                _ => Map::new(),
+            };
+            message.insert("author".into(), json!("user"));
+            message.insert("requestId".into(), json!(request_id));
+            message.insert("text".into(), json!(text));
+            message
+                .entry("messageType")
+                .or_insert_with(|| json!("Chat"));
+            message
+                .entry("locale")
+                .or_insert_with(|| json!(self.options.locale));
+            message.insert(
+                "timestamp".into(),
+                json!(utc_timestamp(crate::creds::now_secs())),
+            );
+            map.insert("message".into(), Value::Object(message));
+            for (k, v) in &self.options.extra_arguments {
+                map.insert(k.clone(), v.clone());
+            }
+            crate::models::deep_merge(&mut map, &self.model_patch.read().unwrap());
+            return json!({"arguments": [Value::Object(map)], "invocationId": "0", "target": "chat", "type": 4});
+        }
         let mut arg = json!({
             "source": self.options.source,
             "optionsSets": self.options.options_sets,
@@ -196,16 +239,50 @@ fn bot_text(messages: &Value) -> Option<String> {
         })
 }
 
+fn shorten_json(v: &Value, max: usize) -> String {
+    let s = v.to_string();
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
+/// RFC 3339 UTC time, e.g. 2026-12-08T15:42:38Z.
+fn utc_timestamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // Days to civil date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
 fn map_result_error(result: &Value) -> Option<BackendError> {
     let value = result.get("value").and_then(Value::as_str)?;
     if value.eq_ignore_ascii_case("Success") {
         return None;
     }
-    let msg = result
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or(value)
-        .to_string();
+    let msg = match result.get("message").and_then(Value::as_str) {
+        Some(m) if !m.trim().is_empty() => m.to_string(),
+        // Say what came back rather than nothing.
+        _ => shorten_json(result, 400),
+    };
     let lower = value.to_ascii_lowercase();
     Some(if lower.contains("throttl") || lower.contains("limit") {
         BackendError::RateLimited(msg)
@@ -500,6 +577,50 @@ mod tests {
         let invocation = hub.await.unwrap();
         assert_eq!(invocation["arguments"][0]["gptId"], "think-deeper");
         assert_eq!(invocation["arguments"][0]["source"], "officeweb");
+    }
+
+    #[test]
+    fn timestamp_format() {
+        assert_eq!(utc_timestamp(1_796_744_558), "2026-12-08T15:42:38Z");
+        assert_eq!(utc_timestamp(0), "1970-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn empty_error_message_shows_the_result() {
+        let e = map_result_error(
+            &json!({"value": "InvalidRequest", "message": "", "serviceVersion": "1.0"}),
+        )
+        .unwrap();
+        assert!(e.to_string().contains("serviceVersion"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn template_is_the_base_of_each_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let template: SharedTemplate = Arc::new(RwLock::new(Some(
+            serde_json::from_value(json!({
+                "source": "officeweb", "scenario": "OfficeWebIncludedCopilot",
+                "optionsSets": ["enterprise_flux"],
+                "message": {"messageType": "Chat", "inputMethod": "Keyboard", "locale": "nl-nl"}
+            }))
+            .unwrap(),
+        )));
+        let patch: SharedModelPatch = Arc::default();
+        patch.write().unwrap().insert("gptId".into(), json!("deep"));
+        let backend = backend_for(&listener)
+            .await
+            .with_template(template)
+            .with_model_patch(patch);
+        let inv = backend.invocation("hello");
+        let a = &inv["arguments"][0];
+        assert_eq!(a["scenario"], "OfficeWebIncludedCopilot");
+        assert_eq!(a["optionsSets"], json!(["enterprise_flux"]));
+        assert_eq!(a["gptId"], "deep");
+        assert_eq!(a["message"]["text"], "hello");
+        assert_eq!(a["message"]["locale"], "nl-nl");
+        assert_eq!(a["message"]["author"], "user");
+        assert_eq!(a["isStartOfSession"], true);
+        assert!(a["conversationId"].as_str().unwrap().len() == 36);
     }
 
     #[tokio::test]

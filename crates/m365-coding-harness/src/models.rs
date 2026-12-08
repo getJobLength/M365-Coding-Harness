@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use harness_substrate::backend::SharedModelPatch;
+use harness_substrate::backend::{SharedModelPatch, SharedTemplate};
 use harness_substrate::{DEFAULT_MODEL, ManualModel, ModelChoice, ModelStore};
 use serde_json::Value;
 
@@ -18,12 +18,16 @@ pub struct ModelControl {
     manual: Arc<Vec<ManualModel>>,
     /// What the backend merges into the next request.
     pub patch: SharedModelPatch,
+    /// The web app's request the backend builds on.
+    pub template: SharedTemplate,
     current: Arc<Mutex<String>>,
 }
 
 impl ModelControl {
     pub fn new(store: ModelStore, manual: Vec<ManualModel>) -> Self {
+        let template = Arc::new(std::sync::RwLock::new(store.template.clone()));
         Self {
+            template,
             store: Arc::new(Mutex::new(store)),
             manual: Arc::new(manual),
             patch: Arc::default(),
@@ -102,6 +106,21 @@ impl ModelControl {
         let cur = self.current();
         let _ = self.select(&cur, false);
         Ok((name, n))
+    }
+
+    pub fn has_template(&self) -> bool {
+        self.template.read().unwrap().is_some()
+    }
+
+    /// Use a captured web-app request as the base of every request.
+    pub fn set_template(&self, captured: &Value) -> Result<usize, String> {
+        let mut store = self.store.lock().unwrap();
+        let n = store.set_template(captured)?;
+        store
+            .save()
+            .map_err(|e| format!("cannot save models: {e}"))?;
+        *self.template.write().unwrap() = store.template.clone();
+        Ok(n)
     }
 
     pub fn forget(&self, name: &str) -> Result<(), String> {

@@ -51,9 +51,31 @@ static VOLATILE_VALUE: LazyLock<Regex> = LazyLock::new(|| {
 /// Remove the user's text, ids and timestamps from a captured invocation's
 /// first argument. Accepts the whole SignalR invocation or just the argument.
 pub fn sanitize(captured: &Value) -> Option<Map<String, Value>> {
+    if let Some(inv) = find_invocation(captured) {
+        return sanitize(&inv);
+    }
     let arg = captured.pointer("/arguments/0").unwrap_or(captured);
     let Value::Object(map) = arg else { return None };
     Some(clean_map(map))
+}
+
+/// A pasted DevTools frame is text: SignalR records separated by \x1e
+/// (DevTools may show it as a visible char). Find the chat invocation.
+fn find_invocation(captured: &Value) -> Option<Value> {
+    let text = captured.as_str()?;
+    text.split(['\u{1e}', '\u{241e}'])
+        .filter_map(|r| serde_json::from_str::<Value>(r.trim()).ok())
+        .find(|v| v.get("type").and_then(Value::as_i64) == Some(4) && v.get("arguments").is_some())
+}
+
+/// Parse pasted text (a frame, a record or a JSON argument) into a value
+/// that `sanitize` accepts.
+pub fn parse_pasted(text: &str) -> Option<Value> {
+    let v = Value::String(text.trim().to_string());
+    if find_invocation(&v).is_some() {
+        return Some(v);
+    }
+    serde_json::from_str(text.trim()).ok()
 }
 
 fn clean_map(map: &Map<String, Value>) -> Map<String, Value> {
@@ -172,6 +194,10 @@ pub struct ModelStore {
     /// Last model picked with `--model`, `models use` or the picker.
     #[serde(default)]
     pub current: Option<String>,
+    /// The web app's latest chat request (sanitized), used as the base of
+    /// every request so it carries the fields this tenant expects.
+    #[serde(default)]
+    pub template: Option<Map<String, Value>>,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -205,6 +231,21 @@ impl ModelStore {
                 learned_at: crate::creds::now_secs(),
             },
         );
+        Ok(n)
+    }
+
+    /// Keep a captured invocation as the request template. Returns the
+    /// number of fields kept.
+    pub fn set_template(&mut self, captured: &Value) -> Result<usize, String> {
+        let mut t = sanitize(captured).ok_or("the captured request has no chat arguments")?;
+        // Your own participant id may be required; it stays on this machine.
+        let parsed = find_invocation(captured).unwrap_or_else(|| captured.clone());
+        let arg = parsed.pointer("/arguments/0").unwrap_or(&parsed);
+        if let Some(p) = arg.get("participant") {
+            t.insert("participant".into(), p.clone());
+        }
+        let n = t.len();
+        self.template = Some(t);
         Ok(n)
     }
 
@@ -305,6 +346,29 @@ mod tests {
             "message": {"author": "user", "text": "my secret prompt", "timestamp": "2026-12-08T10:00:00+01:00", "locale": "en-us"},
             "participant": {"id": "user-oid"}
         }]})
+    }
+
+    #[test]
+    fn parses_a_pasted_devtools_frame() {
+        let frame = format!(
+            "{}\u{1e}",
+            serde_json::to_string(&capture("copilot-think", &["a"])).unwrap()
+        );
+        let v = parse_pasted(&frame).unwrap();
+        let s = sanitize(&v).unwrap();
+        assert_eq!(s["gptId"], "copilot-think");
+        assert!(
+            !serde_json::to_string(&s)
+                .unwrap()
+                .contains("my secret prompt")
+        );
+        let mut store = ModelStore::default();
+        assert!(store.set_template(&v).unwrap() > 0);
+        assert_eq!(
+            store.template.as_ref().unwrap()["participant"]["id"],
+            "user-oid"
+        );
+        assert!(parse_pasted("not json").is_none());
     }
 
     #[test]
