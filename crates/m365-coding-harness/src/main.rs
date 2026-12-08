@@ -97,8 +97,9 @@ enum Command {
         /// Print events as JSON lines instead of text.
         #[arg(long)]
         json: bool,
-        /// Allow an action without asking: `run:<command prefix>` or
-        /// `edit:<path glob>`. Repeatable; added to `allow` in the config.
+        /// Allow an action without asking: `run:<command prefix>`,
+        /// `edit:<path glob>` or `tool:<server>.<tool>` (MCP; `<server>.*` for
+        /// all). Repeatable; added to `allow` in the config.
         #[arg(long, value_name = "ENTRY")]
         allow: Vec<String>,
     },
@@ -359,12 +360,12 @@ fn status(app: &App) -> Result<()> {
     Ok(())
 }
 
-fn build_agent(
+async fn build_agent(
     app: &App,
     root: &Path,
     approver: Arc<dyn harness_core::Approver>,
     trace: Option<PathBuf>,
-) -> Result<Agent> {
+) -> Result<(Agent, Vec<String>)> {
     if app.creds.read().unwrap().is_none() {
         bail!("not logged in; run `m365-coding-harness login` first");
     }
@@ -372,7 +373,9 @@ fn build_agent(
         .with_trace(trace)
         .with_model_patch(app.models.patch.clone())
         .with_template(app.models.template.clone());
-    let tools = harness_tools::default_registry();
+    let mut tools = harness_tools::default_registry();
+    let notices =
+        harness_tools::register_mcp_servers(&app.config.mcp_servers, root, &mut tools).await;
     let ctx = ToolContext {
         root: root.to_path_buf(),
         approver,
@@ -410,10 +413,10 @@ fn build_agent(
     .with_folder_rules(folder_rules);
     let max_files = app.config.relevant_files;
     if max_files == 0 {
-        return Ok(agent);
+        return Ok((agent, notices));
     }
     let hint_root = root.to_path_buf();
-    Ok(agent.with_task_hints(Arc::new(move |task: &str| {
+    let agent = agent.with_task_hints(Arc::new(move |task: &str| {
         let note = harness_tools::relevant_files_note(&hint_root, task, max_files)?;
         let names: Vec<&str> = note
             .lines()
@@ -430,7 +433,8 @@ fn build_agent(
             note.clone(),
             format!("likely files: {}{more}", names.join(", ")),
         ))
-    })))
+    }));
+    Ok((agent, notices))
 }
 
 /// The session to continue, from `--continue` or `--resume`.
@@ -573,7 +577,10 @@ async fn chat_tui(app: &App, root: &Path, cli: &Cli, resume: Option<Resume>) -> 
         cli.yes_edits || app.config.auto_approve_edits,
     ));
     let auto_edits = approver.auto_edits.clone();
-    let mut agent = build_agent(app, root, approver, cli.trace_frames.clone())?;
+    let (mut agent, notices) = build_agent(app, root, approver, cli.trace_frames.clone()).await?;
+    for n in notices {
+        let _ = chans.ui_tx.send(tui::UiEvent::Notice(n));
+    }
     let mut writer = session_writer(app, root);
     let resumed = resume.map(|r| {
         apply_resume(app, &mut agent, &mut writer, &r);
@@ -613,7 +620,10 @@ async fn chat(
     let approver = Arc::new(TerminalApprover::new(
         yes_edits || app.config.auto_approve_edits,
     ));
-    let mut agent = build_agent(app, root, approver, trace)?;
+    let (mut agent, notices) = build_agent(app, root, approver, trace).await?;
+    for n in notices {
+        eprintln!("{n}");
+    }
     let models = app.models.clone();
     app.spawn_renewal_listener(
         move |v| {
@@ -919,7 +929,7 @@ async fn main() -> Result<()> {
         }
         Command::Config => {
             println!("# {}", app.paths.config_file.display());
-            print!("{}", toml::to_string_pretty(&app.config)?);
+            print!("{}", toml::to_string_pretty(&app.config.redacted())?);
             Ok(())
         }
         Command::Run {
@@ -943,7 +953,11 @@ async fn main() -> Result<()> {
                 Arc::new(TerminalApprover::new(all_edits))
             };
             let resume = resume_target(&app, &root, &cli)?;
-            let mut agent = build_agent(&app, &root, approver, cli.trace_frames.clone())?;
+            let (mut agent, notices) =
+                build_agent(&app, &root, approver, cli.trace_frames.clone()).await?;
+            for n in notices {
+                eprintln!("{n}");
+            }
             let mut writer = session_writer(&app, &root);
             if let Some(r) = &resume {
                 apply_resume(&app, &mut agent, &mut writer, r);

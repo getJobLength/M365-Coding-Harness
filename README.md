@@ -126,6 +126,7 @@ m365-coding-harness run --json \
 Allow entries are `run:<command prefix>` (whole words: `run:cargo test` allows `cargo test -p core`, not
 `cargo testx`) or `edit:<path glob>` relative to the repo root. A command with `;`, `&`, `|`, `` ` ``,
 `$(`, `>` or `<` never matches a prefix, so a listed command can't be chained into another one.
+MCP tools are allowed with `tool:<server>.<tool>`, or `tool:<server>.*` for every tool of a server.
 `--yes-edits` allows every edit. You can also list entries under `allow = [...]` in the config; they
 are added to `--allow` for headless runs.
 
@@ -180,6 +181,7 @@ Mouse scrolling captures the mouse. To select text, hold `⌥ Option` (iTerm2) o
 | `write_file` | Create or overwrite a file; shows a diff | yes |
 | `run_shell` | Run a command in the repo root, output trimmed | always |
 | `git_status`, `git_diff` | Read-only git | no |
+| `<server>.<tool>` | A tool from an [MCP server](#mcp-servers) | yes, unless trusted |
 
 Paths are confined to the repository, including through symlinks.
 
@@ -198,6 +200,29 @@ The harness reads the first of these files at the repo root and adds it to every
 So a repo already set up for another coding agent works as is. The sidebar shows which file is in use (`rules: AGENTS.md`).
 
 A folder can have its own `AGENTS.md` (or `CLAUDE.md`) with rules for the code inside it, such as `web/AGENTS.md` saying "use pnpm". These are added only once Copilot reads, edits or lists something in that folder, so they cost nothing until they matter. You'll see a line like `following web/AGENTS.md` when one is picked up; it then stays in the prompt until `/new`. Each file is cut at `agents_md_max_chars` (default 4000).
+
+### MCP servers
+
+Tools from [MCP](https://modelcontextprotocol.io) servers are offered to Copilot next to the built-in
+ones, named `<server>.<tool>`. Add stdio servers to the config:
+
+```toml
+[mcp_servers.github]
+command = "npx"                       # on Windows `npx` is found as npx.cmd
+args = ["-y", "@modelcontextprotocol/server-github"]
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "..." }
+tools = ["get_issue", "search_code"]  # optional: only list these (default: all, at most 40)
+auto_approve = ["get_issue"]          # optional: run these without asking; "*" trusts the whole server
+timeout_secs = 60                     # startup and per call
+# enabled = false                     # keep the entry but don't start it
+```
+
+Servers start with the session, in the repo root, and stop when it ends. A line per server says how
+many tools it added, or why it did not start; a server that fails doesn't stop the session. Every call
+asks first, like a shell command, showing the tool and its arguments, unless the tool is in
+`auto_approve`. Results are capped like any tool output. Each tool adds a line to the system prompt,
+which is resent every turn, so use `tools` to keep busy servers small. `config` hides `env` values when
+it prints settings. HTTP servers are not supported yet.
 
 ## Switching models
 

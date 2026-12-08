@@ -52,6 +52,9 @@ impl Default for Limits {
 pub enum ApprovalKind {
     Edit,
     Shell,
+    /// A call to an external tool, such as one from an MCP server. The
+    /// preview holds its arguments.
+    External,
 }
 
 #[derive(Debug, Clone)]

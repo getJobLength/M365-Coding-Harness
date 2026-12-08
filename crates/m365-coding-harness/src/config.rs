@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use harness_core::{AgentConfig, ContextBudget, Limits};
 use harness_substrate::{DEFAULT_MODEL, ManualModel, SubstrateOptions};
+use harness_tools::McpServerConfig;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +39,8 @@ pub struct Config {
     /// Hand-written models: a name plus fields merged into each request.
     pub models: Vec<ManualModel>,
     pub substrate: SubstrateOptions,
+    /// MCP servers started over stdio; their tools are offered to Copilot.
+    pub mcp_servers: BTreeMap<String, McpServerConfig>,
 }
 
 impl Default for Config {
@@ -62,6 +66,7 @@ impl Default for Config {
             model: DEFAULT_MODEL.into(),
             models: Vec::new(),
             substrate: SubstrateOptions::default(),
+            mcp_servers: BTreeMap::new(),
         }
     }
 }
@@ -74,6 +79,17 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
         }
+    }
+
+    /// A copy safe to print: MCP server environment values are hidden.
+    pub fn redacted(&self) -> Self {
+        let mut c = self.clone();
+        for server in c.mcp_servers.values_mut() {
+            for v in server.env.values_mut() {
+                *v = "<hidden>".into();
+            }
+        }
+        c
     }
 
     pub fn agent_config(&self) -> AgentConfig {

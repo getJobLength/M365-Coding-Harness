@@ -5,6 +5,7 @@ mod allow;
 mod edit;
 mod fs;
 mod git;
+mod mcp;
 mod paths;
 mod relevant;
 mod rules;
@@ -18,6 +19,7 @@ use harness_core::ToolRegistry;
 
 pub use allow::Allowlist;
 pub use edit::session_diff;
+pub use mcp::{McpClient, McpServerConfig, McpTool, RemoteTool, register_mcp_servers};
 pub use paths::{canonicalize, resolve};
 pub use relevant::{RelevantFile, keywords, relevant_files, relevant_files_note};
 pub use rules::{

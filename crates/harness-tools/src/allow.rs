@@ -1,8 +1,9 @@
 //! Allowlist for headless runs: which commands and edits may go ahead
 //! without asking. Anything not on the list is refused.
 //!
-//! Entries are `run:<command prefix>` or `edit:<path glob>`, e.g.
-//! `run:cargo test` or `edit:src/**`.
+//! Entries are `run:<command prefix>`, `edit:<path glob>` or
+//! `tool:<server>.<tool>` (MCP tools; `tool:<server>.*` for all of a
+//! server's tools), e.g. `run:cargo test`, `edit:src/**` or `tool:github.get_issue`.
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 
@@ -11,6 +12,7 @@ pub struct Allowlist {
     commands: Vec<String>,
     edit_patterns: Vec<String>,
     edits: GlobSet,
+    tools: Vec<String>,
 }
 
 /// Characters that chain, redirect or substitute commands. A command that
@@ -28,6 +30,7 @@ impl Allowlist {
         let mut commands = Vec::new();
         let mut edit_patterns = Vec::new();
         let mut builder = GlobSetBuilder::new();
+        let mut tools = Vec::new();
         for entry in entries {
             let entry = entry.as_ref().trim();
             if let Some(cmd) = entry.strip_prefix("run:") {
@@ -44,9 +47,15 @@ impl Allowlist {
                 let glob = Glob::new(&pat).map_err(|e| format!("`{entry}`: {e}"))?;
                 builder.add(glob);
                 edit_patterns.push(pat);
+            } else if let Some(tool) = entry.strip_prefix("tool:") {
+                let tool = tool.trim();
+                if tool.is_empty() {
+                    return Err(format!("`{entry}`: empty tool name"));
+                }
+                tools.push(tool.to_string());
             } else {
                 return Err(format!(
-                    "`{entry}`: allow entries start with `run:` (a command prefix) or `edit:` (a path glob)"
+                    "`{entry}`: allow entries start with `run:` (a command prefix), `edit:` (a path glob) or `tool:` (an MCP tool)"
                 ));
             }
         }
@@ -55,11 +64,12 @@ impl Allowlist {
             commands,
             edit_patterns,
             edits,
+            tools,
         })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.commands.is_empty() && self.edit_patterns.is_empty()
+        self.commands.is_empty() && self.edit_patterns.is_empty() && self.tools.is_empty()
     }
 
     /// The command is a listed prefix followed by nothing or by more words,
@@ -86,10 +96,23 @@ impl Allowlist {
         self.edits.is_match(path)
     }
 
+    /// An MCP tool named `<server>.<tool>`: listed by name, or its server
+    /// is listed as `<server>.*`.
+    pub fn allows_tool(&self, name: &str) -> bool {
+        self.tools.iter().any(|t| {
+            t == name
+                || t.strip_suffix(".*").is_some_and(|server| {
+                    name.strip_prefix(server)
+                        .is_some_and(|rest| rest.starts_with('.') && rest.len() > 1)
+                })
+        })
+    }
+
     /// The entries, for error messages.
     pub fn describe(&self) -> String {
         let mut parts: Vec<String> = self.commands.iter().map(|c| format!("run:{c}")).collect();
         parts.extend(self.edit_patterns.iter().map(|p| format!("edit:{p}")));
+        parts.extend(self.tools.iter().map(|t| format!("tool:{t}")));
         if parts.is_empty() {
             "(empty)".into()
         } else {
@@ -130,6 +153,18 @@ mod tests {
         assert!(!a.allows_edit("src/../Cargo.toml"));
         assert!(!a.allows_edit("/etc/passwd"));
         assert!(!a.allows_command("cargo test"));
+    }
+
+    #[test]
+    fn tool_entries_match_names_or_whole_servers() {
+        let a = Allowlist::parse(["tool:github.get_issue", "tool:docs.*"]).unwrap();
+        assert!(a.allows_tool("github.get_issue"));
+        assert!(!a.allows_tool("github.create_issue"));
+        assert!(a.allows_tool("docs.search"));
+        assert!(!a.allows_tool("docsx.search"));
+        assert!(!a.allows_tool("docs."));
+        assert!(!a.allows_command("docs.search"));
+        assert!(!a.is_empty());
     }
 
     #[test]

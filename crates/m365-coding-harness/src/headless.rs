@@ -119,6 +119,7 @@ impl AllowlistApprover {
                         .is_some_and(|p| self.allow.allows_edit(p))
             }
             ApprovalKind::Shell => self.allow.allows_command(&request.summary),
+            ApprovalKind::External => self.allow.allows_tool(&request.tool),
         };
         if allowed {
             return Ok(());
@@ -129,6 +130,7 @@ impl AllowlistApprover {
                 request.path.as_deref().unwrap_or(&request.summary)
             ),
             ApprovalKind::Shell => format!("run:{}", request.summary),
+            ApprovalKind::External => format!("tool:{}", request.tool),
         };
         Err(format!(
             "not allowed in headless mode ({what} is not on the --allow list: {}); do not retry it, finish without it or explain what is needed",
