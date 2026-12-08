@@ -101,7 +101,7 @@ result, and every edit opens as a diff card you answer with one key.
 | `shift+enter`, `alt+enter`, `ctrl+j` | new line |
 | `esc` | stop Copilot (or close the command list) |
 | `ctrl+c` | stop, clear the input, or quit when empty |
-| `ctrl+p` or `/` | commands: `/new`, `/clear`, `/models`, `/tokens`, `/status`, `/sidebar`, `/theme`, `/help`, `/exit` |
+| `ctrl+p` or `/` | commands: `/new`, `/clear`, `/undo`, `/diff`, `/models`, `/tokens`, `/status`, `/sidebar`, `/theme`, `/help`, `/exit` |
 | `f2` | switch to the next model |
 | `!command` | run a shell command yourself; the output stays out of Copilot's context |
 | `ctrl+b` | toggle the sidebar |
@@ -118,12 +118,16 @@ Mouse scrolling captures the mouse. To select text, hold `⌥ Option` (iTerm2) o
 | `read_file` | Read a file with line numbers, by line range | no |
 | `list_dir`, `glob` | Browse and find files (respects `.gitignore`) | no |
 | `grep` | Regex search with capped results | no |
-| `edit_file` | Replace an exact, unique snippet; shows a diff | yes |
+| `edit_file` | Replace an exact, unique snippet, or several in one file at once (`edits`); shows one diff | yes |
 | `write_file` | Create or overwrite a file; shows a diff | yes |
 | `run_shell` | Run a command in the repo root, output trimmed | always |
 | `git_status`, `git_diff` | Read-only git | no |
 
 Paths are confined to the repository, including through symlinks.
+
+`/undo` puts back the files Copilot changed in its last request (and tells Copilot), one request at a time.
+A file you changed yourself afterwards is left alone. Changes made by shell commands are not undone.
+`/diff` shows everything Copilot changed this session as one diff.
 
 ## Switching models
 

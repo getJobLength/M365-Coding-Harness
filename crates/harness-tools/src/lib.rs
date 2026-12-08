@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use harness_core::ToolRegistry;
 
+pub use edit::session_diff;
 pub use paths::{canonicalize, resolve};
 pub use search::repo_map;
 pub use shell::{SHELL_NAME, shell_command};
