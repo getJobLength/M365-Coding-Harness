@@ -3,22 +3,7 @@
 A fast terminal coding agent, written in Rust, that uses your **Microsoft 365 Copilot** licence as its model.
 It reads, searches and edits your repository and runs commands on your Mac, while Copilot does the thinking.
 
-An illustrative session:
-
-```
-$ m365-coding-harness
-› fix the failing test in src/parser.rs
-  → grep fn parse_header src
-    ✓ src/parser.rs:42: pub fn parse_header(input: &str) -> Result<Header> {
-  → read_file src/parser.rs 30 90
-    ✓ 30| use crate::error::ParseError;
---- a/src/parser.rs
-+++ b/src/parser.rs
-@@ -51,7 +51,7 @@
--    let len = bytes[0] as usize;
-+    let len = *bytes.first().ok_or(ParseError::Empty)? as usize;
-Apply: edit src/parser.rs? [y]es / [n]o / [a]ll edits this session / or type why not:
-```
+![The harness at work](docs/screenshots/2-working.png)
 
 ## Status and risks: read this first
 
@@ -73,16 +58,41 @@ message in the browser hands it a fresh token. The listener only accepts request
 ## Use
 
 ```sh
-m365-coding-harness                       # interactive session in the current repo
+m365-coding-harness                       # full-screen session in the current repo
 m365-coding-harness run "add a --verbose flag to the CLI"
 m365-coding-harness --cwd ~/code/app      # work in another repo
 m365-coding-harness --yes-edits           # apply edits without asking (commands still ask)
+m365-coding-harness --theme paper         # light theme (default: aurora)
+m365-coding-harness --plain               # simple line prompt instead of the full-screen UI
 m365-coding-harness status | logout | config
 ```
 
-In a session: `/tokens` shows context use, `/reset` starts fresh, `/status` shows token expiry,
-`Ctrl-C` cancels the current task, `Ctrl-D` quits. Put project rules in an `AGENTS.md` at the repo root;
-it is included in every request.
+Put project rules in an `AGENTS.md` at the repo root; it is included in every request.
+
+### The interface
+
+The full-screen UI has the conversation on the left and a sidebar with the session, a context meter,
+your Copilot token's time left and the files changed so far. Tool calls show as compact lines with their
+result, and every edit opens as a diff card you answer with one key.
+
+| Approving an edit | Light theme with the command list |
+| --- | --- |
+| ![Approval card](docs/screenshots/3-approve.png) | ![Paper theme](docs/screenshots/4-paper.png) |
+
+| Key | Action |
+| --- | --- |
+| `enter` | send |
+| `shift+enter`, `alt+enter`, `ctrl+j` | new line |
+| `esc` | stop Copilot (or close the command list) |
+| `ctrl+c` | stop, clear the input, or quit when empty |
+| `ctrl+p` or `/` | commands: `/new`, `/clear`, `/tokens`, `/status`, `/sidebar`, `/theme`, `/help`, `/exit` |
+| `!command` | run a shell command yourself; the output stays out of Copilot's context |
+| `ctrl+b` | toggle the sidebar |
+| `pgup` / `pgdn`, mouse wheel, `end` | scroll, then jump back to the latest output |
+| `↑` / `↓` | input history |
+| `y` / `n` / `a` / `r` | in an approval card: apply, decline, apply all edits this session, decline with a reason |
+
+Mouse scrolling captures the mouse. To select text, hold `⌥ Option` (iTerm2) or `fn` (Terminal.app) while dragging.
 
 ### Tools the model can use
 
@@ -154,6 +164,7 @@ browser/                   Tampermonkey userscript that forwards the token
 ```sh
 cargo test --all
 cargo run -p harness-substrate --example fake_hub   # offline stand-in for Copilot
+SHOTS_DIR=/tmp/shots cargo test -p m365-coding-harness shots -- --ignored   # UI scenes as HTML
 ```
 
 The fake hub prints a URL to paste into `login`; the harness then runs a full tool-call round trip
