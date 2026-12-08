@@ -60,6 +60,12 @@ pub struct ModelPicker {
     pub index: usize,
 }
 
+/// The `/resume` list.
+pub struct SessionPicker {
+    pub rows: Vec<crate::sessions::SessionInfo>,
+    pub index: usize,
+}
+
 pub struct Session {
     pub repo: String,
     pub branch: Option<String>,
@@ -91,6 +97,10 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "/models",
         help: "pick, learn or forget a Copilot model",
+    },
+    SlashCommand {
+        name: "/resume",
+        help: "continue a saved session",
     },
     SlashCommand {
         name: "/sidebar",
@@ -132,6 +142,7 @@ pub struct AppState {
     /// Name of the model used for the next request.
     pub model: String,
     pub model_picker: Option<ModelPicker>,
+    pub session_picker: Option<SessionPicker>,
     /// Some(name) while waiting for a captured request to learn `name`.
     pub learning: Option<String>,
     filter: StreamFilter,
@@ -159,6 +170,7 @@ impl AppState {
             should_quit: false,
             model: harness_substrate::DEFAULT_MODEL.into(),
             model_picker: None,
+            session_picker: None,
             learning: None,
             filter: StreamFilter::default(),
         }
@@ -175,10 +187,44 @@ impl AppState {
             || t.contains(char::is_whitespace)
             || self.approval.is_some()
             || self.model_picker.is_some()
+            || self.session_picker.is_some()
         {
             return Vec::new();
         }
         COMMANDS.iter().filter(|c| c.name.starts_with(t)).collect()
+    }
+
+    /// Show a saved conversation: your messages, Copilot's replies and its
+    /// tool calls (results are not kept in detail).
+    pub fn replay(&mut self, transcript: &harness_core::Transcript) {
+        use harness_core::EntryRole;
+        for e in &transcript.entries {
+            match e.role {
+                EntryRole::User => self.blocks.push(Block::User(e.content.clone())),
+                EntryRole::Assistant => {
+                    let parsed = harness_core::parse_reply(&e.content);
+                    if !parsed.text.trim().is_empty() {
+                        self.blocks.push(Block::Assistant {
+                            text: parsed.text.trim_end().to_string(),
+                            done: true,
+                        });
+                    }
+                    for call in parsed.calls {
+                        if (call.tool == "edit_file" || call.tool == "write_file")
+                            && let Some(p) = call.args.get("path").and_then(|v| v.as_str())
+                        {
+                            self.files_touched.insert(p.to_string());
+                        }
+                        self.blocks.push(Block::Tool {
+                            name: call.tool.clone(),
+                            summary: call_summary(&call),
+                            status: ToolStatus::Ok(String::new()),
+                        });
+                    }
+                }
+                EntryRole::Tool => {}
+            }
+        }
     }
 
     pub fn push(&mut self, block: Block) {
