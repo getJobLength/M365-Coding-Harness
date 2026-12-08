@@ -364,13 +364,36 @@ fn build_agent(
         project_instructions: agents_md.as_deref(),
         max_calls_per_reply: app.config.max_calls_per_reply,
     });
-    Ok(Agent::new(
+    let agent = Agent::new(
         Arc::new(backend),
         tools,
         ctx,
         system,
         app.config.agent_config(),
-    ))
+    );
+    let max_files = app.config.relevant_files;
+    if max_files == 0 {
+        return Ok(agent);
+    }
+    let hint_root = root.to_path_buf();
+    Ok(agent.with_task_hints(Arc::new(move |task: &str| {
+        let note = harness_tools::relevant_files_note(&hint_root, task, max_files)?;
+        let names: Vec<&str> = note
+            .lines()
+            .filter_map(|l| l.strip_prefix("- "))
+            .take(3)
+            .collect();
+        let more = note.lines().filter(|l| l.starts_with("- ")).count() - names.len();
+        let more = if more > 0 {
+            format!(" +{more}")
+        } else {
+            String::new()
+        };
+        Some((
+            note.clone(),
+            format!("likely files: {}{more}", names.join(", ")),
+        ))
+    })))
 }
 
 pub(crate) fn save_session(path: &Path, agent: &Agent) {
