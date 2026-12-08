@@ -62,6 +62,8 @@ pub struct ApprovalRequest {
     pub summary: String,
     /// A diff or other detail to show before asking.
     pub preview: Option<String>,
+    /// For edits: the file, relative to the root with `/` separators.
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

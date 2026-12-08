@@ -1,6 +1,7 @@
 //! Local tools. Every path is resolved inside the workspace root, every output
 //! is capped, and anything that writes or runs asks the approver first.
 
+mod allow;
 mod edit;
 mod fs;
 mod git;
@@ -13,6 +14,7 @@ use std::sync::Arc;
 
 use harness_core::ToolRegistry;
 
+pub use allow::Allowlist;
 pub use paths::{canonicalize, resolve};
 pub use search::repo_map;
 pub use shell::{SHELL_NAME, shell_command};

@@ -18,6 +18,9 @@ pub struct Config {
     pub agents_md_max_chars: usize,
     pub listener_port: u16,
     pub auto_approve_edits: bool,
+    /// Headless `run` only: actions that may go ahead without asking, as
+    /// `run:<command prefix>` or `edit:<path glob>`. Merged with `--allow`.
+    pub allow: Vec<String>,
     /// Keep the token in the macOS Keychain instead of an owner-only file.
     /// macOS asks for the Keychain password after every reinstall.
     pub use_keychain: bool,
@@ -46,6 +49,7 @@ impl Default for Config {
             agents_md_max_chars: 4_000,
             listener_port: 51828,
             auto_approve_edits: false,
+            allow: Vec::new(),
             use_keychain: false,
             read_max_lines: limits.read_max_lines,
             max_output_bytes: limits.max_output_bytes,

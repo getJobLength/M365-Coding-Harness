@@ -40,6 +40,7 @@ impl Tool for RunShell {
             tool: "run_shell".into(),
             summary: command.clone(),
             preview: None,
+            path: None,
         })
         .await?;
         run_prepared(shell_command(&command), SHELL_NAME, ctx, timeout).await
