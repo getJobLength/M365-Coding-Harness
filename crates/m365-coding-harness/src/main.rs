@@ -366,6 +366,7 @@ fn build_agent(
         root: root.to_path_buf(),
         approver,
         limits: app.config.limits(),
+        journal: Default::default(),
     };
 
     let repo_map = harness_tools::repo_map(root, app.config.repo_map_entries);
@@ -646,6 +647,23 @@ async fn chat(
                 agent.reset();
                 writer.start_new();
                 printer.on_notice("conversation cleared");
+                continue;
+            }
+            "/undo" => {
+                let msg = match agent.undo_last() {
+                    None => "nothing to undo: Copilot has not changed any files yet".to_string(),
+                    Some(r) => tui::undo_message(&r, agent.root()),
+                };
+                printer.on_notice(&msg);
+                continue;
+            }
+            "/diff" => {
+                let d = harness_tools::session_diff(agent.journal(), agent.root());
+                if d.trim().is_empty() {
+                    printer.on_notice("no file changes this session");
+                } else {
+                    printer.line(&d);
+                }
                 continue;
             }
             "/resume" | "/sessions" => {
